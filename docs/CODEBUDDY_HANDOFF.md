@@ -98,6 +98,8 @@ python app/tools/build_dataset.py
   - 对局中无候选 70ms、有候选 120ms 轮询；0.9s 无回包改 1.5s，避免把暂时漏读误判成本轮结束；
   - `augment_visible` 现在是真实状态（候选出现置 True，点卡/结束置 False）。
 - 版本号 `app/core/paths.py` 升至 1.1.0；README / 交接文档同步。
+- 交付：`release/HexVect_Windows_v1.1.0.zip`（SHA256 `2BF99843CCA65BB3DEA0BBEB6E04B2B003D3127C1E37F109FD76629F586B5E28`）；
+  目录版 `release/HexVect_Windows_1100/HexVect/`，开发态 `dist/HexVect/`。
 - 回退点：git 标签 `v1.0.105`；旧构建在 `release/HexVect_Windows_1105/`、`release/HexVect_Windows_v1.0.105.zip` 与 `_stale_builds/`。
 
 ### 还没做/需要真机验证
