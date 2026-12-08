@@ -1,0 +1,21 @@
+{
+  "version": "26.23",
+  "date": "2026-11-19",
+  "source": "26.23 官方公告整理",
+  "champions": {
+    "63": {"side": "buff", "summary": "承受伤害 110%→105%"},
+    "115": {"side": "buff", "summary": "承受伤害 120%→110%"},
+    "15": {"side": "buff", "summary": "伤害 93%→95%，承伤 105%→100%"},
+    "99": {"side": "buff", "summary": "护盾效果 80%→100%"},
+    "24": {"side": "nerf", "summary": "伤害 105%→100%，承伤 97%→100%"},
+    "777": {"side": "nerf", "summary": "伤害 105%→100%，承伤 97%→100%"},
+    "887": {"side": "nerf", "summary": "承受伤害 100%→105%"},
+    "266": {"side": "nerf", "summary": "承受伤害 100%→105%"},
+    "245": {"side": "nerf", "summary": "韧性 20%→10%"},
+    "157": {"side": "nerf", "summary": "攻速加成 2.5%→0%"}
+  },
+  "augments": {
+    "3048": {"side": "nerf", "summary": "伤害下调"},
+    "3078": {"side": "nerf", "summary": "伤害下调"}
+  }
+}

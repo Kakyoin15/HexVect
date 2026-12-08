@@ -1,0 +1,273 @@
+"""海克斯三选一浮层：与游戏内三张卡对齐，给出优先级、胜率、选取率、档位与组合。"""
+from __future__ import annotations
+
+from typing import Any, Dict, List, Optional
+
+from PySide6.QtCore import QRectF, Qt
+from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
+
+from ...core.config import Settings
+from ...core.theme import RARITY_CN, RARITY_COLORS, wr_color
+from ...services.recommender import CandidateEval
+from ...services.session import GameSession
+from ..widgets import AugIcon, Chip, Label, T, fmt_num, fmt_pct
+from .base import OverlayWindow
+
+ORD = ["①", "②", "③", "④"]
+
+
+class AugmentCard(QWidget):
+    def __init__(self, icons=None, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._icons = icons
+        self.eval: Optional[CandidateEval] = None
+        self.index = 0
+        self.primary = False
+        self.reroll = False
+        self.setMinimumHeight(122)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(12, 10, 12, 10)
+        lay.setSpacing(4)
+
+        top = QHBoxLayout()
+        top.setSpacing(6)
+        self.rank = Label("①", 11, 700, T().accent)
+        top.addWidget(self.rank)
+        self.tier = Chip("S", "#E7B04A", "rgba(231,176,74,0.14)", size=9)
+        top.addWidget(self.tier)
+        self.rarity = Chip("棱彩", "#C084FC", "rgba(192,132,252,0.12)", size=9)
+        top.addWidget(self.rarity)
+        top.addStretch(1)
+        self.flag = Chip("推荐首选", "#E7B04A", "rgba(231,176,74,0.18)", size=10)
+        top.addWidget(self.flag)
+        lay.addLayout(top)
+
+        name_row = QHBoxLayout()
+        name_row.setSpacing(7)
+        self.icon = AugIcon(30)
+        name_row.addWidget(self.icon, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.name = Label("-", 17, 700, T().text)
+        self.name.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        name_row.addWidget(self.name, 1)
+        lay.addLayout(name_row)
+
+        self.metrics = Label("", 10, 500, T().text2, numeric=True)
+        lay.addWidget(self.metrics)
+
+        note_row = QHBoxLayout()
+        note_row.setSpacing(4)
+        self.combo_icon = AugIcon(18)
+        self.combo_icon.hide()
+        note_row.addWidget(self.combo_icon)
+        self.note = Label("", 10, 400, T().text3)
+        self.note.setWordWrap(True)
+        self.note.setMinimumHeight(30)
+        self.note.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        note_row.addWidget(self.note, 1)
+        lay.addLayout(note_row)
+        lay.addStretch(1)
+
+    def set_eval(self, ev: CandidateEval, index: int, rank_no: int = 0) -> None:
+        self.eval = ev
+        self.index = index
+        self.primary = "推荐首选" in ev.flags
+        self.reroll = "建议重随" in ev.flags
+        shown = (rank_no or index + 1) - 1
+        self.rank.setText(ORD[shown] if 0 <= shown < len(ORD) else f"{shown+1}")
+        self.rank.setStyleSheet("color: #E7B04A;" if self.primary else "")
+        rar = ev.augment.get("rarity", "gold")
+        self.rarity.set_style(RARITY_CN.get(rar, "黄金"), RARITY_COLORS.get(rar, "#E5B053"), "rgba(255,255,255,0.06)")
+        self.tier.set_style(ev.tier or "-", "#E7B04A", "rgba(231,176,74,0.14)")
+        self.name.setText(ev.name)
+        self.icon.set_augment(ev.augment, self._icons)
+        wr = ev.stage_wr
+        parts = [f"胜率 {fmt_pct(wr, 2)}", f"选取 {fmt_pct(ev.pick_rate, 1)}"]
+        self.metrics.setText("  ·  ".join(parts))
+        if ev.combo:
+            other = [i for i in (ev.combo.get("a") or []) if i != ev.augment["id"]]
+            from ...services.dataset import get_dataset
+
+            ds = get_dataset()
+            combo_aug = ds.aug(other[0]) if other else None
+            nm = (combo_aug or {}).get("name", "")
+            pr = ev.combo.get("pr")
+            extra = f" · 选取 {fmt_pct(pr, 1)}" if pr is not None else ""
+            self.note.setText(f"联动 {nm} · 组合 {fmt_pct(ev.combo.get('wr'), 1)}{extra}")
+            if combo_aug:
+                self.combo_icon.set_augment(combo_aug, self._icons)
+                self.combo_icon.show()
+            else:
+                self.combo_icon.hide()
+        elif ev.augment:
+            # 没有已选组合时，列出该海克斯在数据里最常出现的联动项
+            from ...services.dataset import get_dataset
+
+            ds = get_dataset()
+            names = []
+            for pr in ds.pairs_of(int(ev.augment.get("id") or 0)):
+                for aid in (pr.get("a") or []):
+                    if int(aid) != int(ev.augment.get("id") or 0):
+                        a = ds.aug(aid)
+                        if a and a.get("name") not in names:
+                            names.append(a.get("name"))
+                if len(names) >= 2:
+                    break
+            self.note.setText("联动：" + " / ".join(names[:2]) if names else "")
+            self.combo_icon.hide()
+        elif ev.reasons:
+            self.note.setText(ev.reasons[0])
+            self.combo_icon.hide()
+        else:
+            self.note.setText("")
+            self.combo_icon.hide()
+        self.flag.setVisible(self.primary)
+        if self.reroll:
+            self.flag.set_style("建议重随", "#E0913C", "rgba(224,145,60,0.16)")
+            self.flag.setVisible(True)
+        elif not self.primary:
+            self.flag.setVisible(False)
+        self.update()
+
+    def paintEvent(self, e):  # noqa: ANN001
+        t = T()
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        r = QRectF(0.5, 0.5, self.width() - 1, self.height() - 1)
+        bg = QColor(255, 255, 255, 8) if t.is_dark else QColor(16, 24, 40, 6)
+        border = QColor(255, 255, 255, 26) if t.is_dark else QColor(16, 24, 40, 22)
+        if self.primary:
+            bg = QColor("#E7B04A")
+            bg.setAlpha(26)
+            border = QColor("#E7B04A")
+        elif self.reroll:
+            border = QColor(224, 145, 60, 120)
+        p.setBrush(bg)
+        p.setPen(QPen(border, 2.2 if self.primary else 1))
+        p.drawRoundedRect(r, 11, 11)
+        if self.primary:
+            accent = QColor(t.accent)
+            p.setBrush(accent)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.drawRoundedRect(QRectF(0, 12, 2.5, max(12, self.height() - 24)), 1.2, 1.2)
+        p.end()
+
+    def mouseReleaseEvent(self, e):  # noqa: ANN001
+        if e.button() == Qt.MouseButton.LeftButton and self.eval is not None:
+            self.parent_overlay_pick(self.eval.augment["id"]) if hasattr(self, "parent_overlay_pick") else None
+
+
+class AugmentOverlay(OverlayWindow):
+    def __init__(self, settings: Settings, session: GameSession) -> None:
+        super().__init__(settings, session, "augments")
+        # 海克斯候选偶发漏读时，隐藏后再出现不要重新做淡入；淡入本身就是一次“闪”。
+        self.animate_show = False
+        self.setWindowTitle("hda-augments")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(14, 10, 14, 12)
+        lay.setSpacing(8)
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        self.title = Label("海克斯推荐", 11, 700, T().text)
+        head.addWidget(self.title)
+        self.sub = Label("", 9, 400, T().text3)
+        head.addWidget(self.sub)
+        head.addStretch(1)
+        self.latency = Label("", 8, 400, T().text3, numeric=True)
+        self.latency.hide()
+        head.addWidget(self.latency)
+        lay.addLayout(head)
+
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.cards: List[AugmentCard] = []
+        from ..icons import get_icons
+
+        icons = get_icons(settings.perf()["icon_download"])
+        for i in range(4):
+            c = AugmentCard(icons)
+            c.parent_overlay_pick = self._record  # type: ignore[attr-defined]
+            row.addWidget(c, 1)
+            self.cards.append(c)
+        lay.addLayout(row, 1)
+
+        self.pending = QWidget()
+        pl = QHBoxLayout(self.pending)
+        pl.setContentsMargins(0, 0, 0, 0)
+        pl.setSpacing(6)
+        self.pending_label = Label("上一张选了哪张？", 10, 500, T().text2)
+        pl.addWidget(self.pending_label)
+        self.pending_btns: List[Chip] = []
+        for i in range(4):
+            b = Chip("—", T().text, T().bg3, size=9)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.mouseReleaseEvent = lambda e, idx=i: self._record_pending(idx)  # type: ignore[assignment]
+            pl.addWidget(b)
+            self.pending_btns.append(b)
+        skip = Chip("跳过", T().text3, T().bg3, size=9)
+        skip.setCursor(Qt.CursorShape.PointingHandCursor)
+        skip.mouseReleaseEvent = lambda e: self._skip_pending()  # type: ignore[assignment]
+        pl.addWidget(skip)
+        pl.addStretch(1)
+        lay.addWidget(self.pending)
+        self.pending.hide()
+
+    # ---------------------------------------------------------- 数据
+    def set_state(self, st: Dict[str, Any], evals: List[CandidateEval], champion: Optional[Dict[str, Any]],
+                  ranks: Optional[Dict[int, int]] = None) -> None:
+        picked = st.get("picked") or []
+        pending = st.get("pending_pick") or []
+        sig = (
+            tuple(e.augment["id"] for e in evals),
+            tuple(picked),
+            tuple(pending),
+            bool(st.get("transformed")),
+            int((champion or {}).get("id") or 0),
+            tuple(sorted((ranks or {}).items())),
+        )
+        # 状态刷新但内容没变时不要重设每张卡的图标/文字，避免半透明窗口反复重绘。
+        if sig == getattr(self, "_state_sig", None):
+            return
+        self._state_sig = sig
+        self.title.setText("海克斯选择")
+        bits = []
+        if len(st.get("candidates") or []) >= 4:
+            bits.append("4 选 1")
+        if st.get("transformed"):
+            bits.append("池子已改写")
+        self.sub.setText(" · ".join(bits))
+        self.latency.setText("")
+
+        self.pending.hide()
+        # 不要在每次状态刷新时重复改 Win32 扩展样式；那会让半透明窗口反复重绘。
+        for i, card in enumerate(self.cards):
+            if i < len(evals):
+                card.set_eval(evals[i], i, (ranks or {}).get(evals[i].augment["id"], i + 1))
+                card.show()
+            else:
+                card.hide()
+
+        self.fit_content(0.4, min_h=120)
+        self.reposition()
+
+    def show_overlay(self) -> None:
+        self.set_click_through(self.s.overlay.click_through)
+        super().show_overlay()
+
+    def anchor_to_region(self) -> None:
+        reg = self.session.region("augments")
+        # 固定贴在三张卡下方，不跟着标题区域走（否则会盖住卡面）
+        self.anchor(reg.x + 0.03, 0.80, max(0.3, reg.w - 0.03), 0.0)
+
+    def _record(self, aid: int) -> None:
+        self.session.record_pick(aid)
+
+    def _record_pending(self, idx: int) -> None:
+        pending = self.session.st.pending_pick
+        if 0 <= idx < len(pending):
+            self.session.record_pick(pending[idx])
+        else:
+            self.session.dismiss_pending()
+
+    def _skip_pending(self) -> None:
+        self.session.dismiss_pending()

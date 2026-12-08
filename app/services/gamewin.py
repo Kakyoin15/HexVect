@@ -1,0 +1,198 @@
+"""Win32 窗口工具：定位游戏/客户端窗口、判断独占全屏、设置浮层点击穿透。
+
+只做「读窗口矩形 + 改自己窗口的扩展样式」，不触碰游戏进程。
+"""
+from __future__ import annotations
+
+import ctypes
+import ctypes.wintypes as wt
+import time
+from dataclasses import dataclass
+from typing import Optional, Tuple
+
+user32 = ctypes.WinDLL("user32", use_last_error=True)
+
+GWL_EXSTYLE = -20
+WS_EX_LAYERED = 0x00080000
+WS_EX_TRANSPARENT = 0x00000020
+WS_EX_NOACTIVATE = 0x08000000
+WS_EX_TOOLWINDOW = 0x00000080
+SWP_NOSIZE = 0x0001
+SWP_NOMOVE = 0x0002
+SWP_NOZORDER = 0x0004
+SWP_NOACTIVATE = 0x0010
+
+
+@dataclass
+class WinRect:
+    left: int
+    top: int
+    right: int
+    bottom: int
+
+    @property
+    def width(self) -> int:
+        return max(0, self.right - self.left)
+
+    @property
+    def height(self) -> int:
+        return max(0, self.bottom - self.top)
+
+    def as_tuple(self) -> Tuple[int, int, int, int]:
+        return self.left, self.top, self.width, self.height
+
+    def contains_point(self, x: int, y: int) -> bool:
+        return self.left <= x < self.right and self.top <= y < self.bottom
+
+
+def set_dpi_aware() -> None:
+    try:
+        # -4 = PER_MONITOR_AWARE_V2
+        user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+    except Exception:  # noqa: BLE001
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def get_rect(hwnd: int) -> Optional[WinRect]:
+    r = wt.RECT()
+    if user32.GetWindowRect(hwnd, ctypes.byref(r)):
+        return WinRect(r.left, r.top, r.right, r.bottom)
+    return None
+
+
+def class_name(hwnd: int) -> str:
+    buf = ctypes.create_unicode_buffer(256)
+    user32.GetClassNameW(hwnd, buf, 256)
+    return buf.value
+
+
+def title(hwnd: int) -> str:
+    buf = ctypes.create_unicode_buffer(512)
+    user32.GetWindowTextW(hwnd, buf, 512)
+    return buf.value
+
+
+def pid_of(hwnd: int) -> int:
+    pid = wt.DWORD(0)
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    return int(pid.value)
+
+
+def _enum_windows():
+    out = []
+
+    @ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+    def cb(hwnd, lparam):  # noqa: ANN001
+        out.append(int(hwnd))
+        return True
+
+    user32.EnumWindows(cb, 0)
+    return out
+
+
+_game_cache: Tuple[float, Optional[Tuple[int, WinRect]]] = (0.0, None)
+_client_cache: Tuple[float, Optional[Tuple[int, WinRect]]] = (0.0, None)
+
+
+def find_game_window(max_age: float = 0.40) -> Optional[Tuple[int, WinRect]]:
+    """英雄联盟对局窗口：类名 RiotWindowClass，标题含 League of Legends / 英雄联盟。
+
+    EnumWindows + 逐窗口取类名/标题/矩形 在浮层每次重定位时都会调用，
+    原来一秒钟能枚举十几遍。这里缓存 0.4 秒，窗口位置变化仍能及时跟上。
+    """
+    global _game_cache
+    now = time.monotonic()
+    if now - _game_cache[0] < max_age:
+        return _game_cache[1]
+    best = None
+    for hwnd in _enum_windows():
+        if not user32.IsWindowVisible(hwnd):
+            continue
+        cn = class_name(hwnd)
+        rect = get_rect(hwnd)
+        if not rect or rect.width < 640 or rect.height < 480:
+            continue
+        tt = title(hwnd)
+        if cn == "RiotWindowClass" or ("League of Legends" in tt and cn != "RiotClientMain") or "英雄联盟" in tt:
+            if best is None or rect.width * rect.height > best[1].width * best[1].height:
+                best = (hwnd, rect)
+    _game_cache = (now, best)
+    return best
+
+
+def find_client_window(max_age: float = 0.40) -> Optional[Tuple[int, WinRect]]:
+    """英雄联盟客户端窗口；OCR 每 100ms 调一次，必须和游戏窗口一样缓存。"""
+    global _client_cache
+    now = time.monotonic()
+    if now - _client_cache[0] < max_age:
+        return _client_cache[1]
+    best = None
+    best_score = -1.0
+    for hwnd in _enum_windows():
+        if not user32.IsWindowVisible(hwnd):
+            continue
+        cn = class_name(hwnd)
+        if cn not in ("RiotClientMain", "LeagueClientUxRender", "RCLIENT"):
+            continue
+        rect = get_rect(hwnd)
+        if not rect or rect.width <= 400:
+            continue
+        # League 客户端渲染窗优先，Riot Client 启动器排最后；同等身份取面积大的。
+        rank = 3 if cn == "LeagueClientUxRender" else (2 if cn == "RCLIENT" else 1)
+        score = rank * 1e9 + rect.width * rect.height
+        if score > best_score:
+            best_score = score
+            best = (hwnd, rect)
+    _client_cache = (now, best)
+    return best
+
+
+def is_exclusive_fullscreen(rect: WinRect) -> bool:
+    """窗口矩形与所在显示器完全重合且无边框 → 判定为独占全屏/全屏。"""
+    try:
+        m = user32.MonitorFromWindow(user32.GetForegroundWindow(), 2)
+        if not m:
+            return False
+
+        class MONITORINFO(ctypes.Structure):
+            _fields_ = [("cbSize", wt.DWORD), ("rcMonitor", wt.RECT), ("rcWork", wt.RECT), ("dwFlags", wt.DWORD)]
+
+        mi = MONITORINFO()
+        mi.cbSize = ctypes.sizeof(MONITORINFO)
+        if not user32.GetMonitorInfoW(m, ctypes.byref(mi)):
+            return False
+        mr = mi.rcMonitor
+        return (
+            abs(rect.left - mr.left) <= 1
+            and abs(rect.top - mr.top) <= 1
+            and abs(rect.width - (mr.right - mr.left)) <= 1
+            and abs(rect.height - (mr.bottom - mr.top)) <= 1
+        )
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def set_click_through(hwnd: int, enabled: bool) -> None:
+    try:
+        cur = user32.GetWindowLongPtrW(hwnd, GWL_EXSTYLE)
+        flags = WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
+        new = cur | flags | (WS_EX_TRANSPARENT if enabled else 0)
+        if not enabled:
+            new &= ~WS_EX_TRANSPARENT
+        user32.SetWindowLongPtrW(hwnd, GWL_EXSTYLE, new)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def foreground_is(hwnd: int) -> bool:
+    return int(user32.GetForegroundWindow()) == int(hwnd)
+
+
+def keep_topmost(hwnd: int) -> None:
+    try:
+        user32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
+    except Exception:  # noqa: BLE001
+        pass

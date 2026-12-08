@@ -1,0 +1,571 @@
+"""浮层管理器：根据对局阶段与设置决定显示哪些浮层，并负责预览与截图。"""
+from __future__ import annotations
+
+import time
+import traceback
+from typing import Any, Dict, List, Optional
+
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer
+from PySide6.QtWidgets import QApplication, QHBoxLayout, QPushButton, QVBoxLayout, QWidget
+
+from ...core import paths
+from ...core.config import Settings
+from ...services.dataset import get_dataset
+from ...services.history import get_history
+from ...services.overlay_policy import plan_overlays
+from ...services.recommender import PickState, Recommender
+from ...services.session import GameSession
+from ..widgets import HLine, Label, T, fmt_pct, toast
+from .augments import AugmentOverlay
+from .base import OverlayWindow
+from .champselect import ChampSelectOverlay
+from .champ_hints import ChampHintsOverlay
+from .shop import ShopOverlay
+
+
+class PostGameOverlay(OverlayWindow):
+    """结算：点赞 / 再来一局。"""
+
+    def __init__(self, settings: Settings, session: GameSession) -> None:
+        super().__init__(settings, session, "post")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(14, 10, 14, 12)
+        lay.setSpacing(6)
+        lay.addWidget(Label("对局结束", 11, 700, T().text))
+        self.info = Label("", 10, 400, T().text3)
+        lay.addWidget(self.info)
+        lay.addWidget(HLine())
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        from ..widgets import Chip
+
+        # 用真正的按钮，避免 QLabel 上覆写 mouseReleaseEvent 时偶发收不到点击。
+        self.honor_btn = QPushButton("点赞队友")
+        self.honor_btn.setFixedHeight(32)
+        self.honor_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.honor_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.honor_btn.clicked.connect(self._honor)
+        self.honor_btn.setStyleSheet(
+            f"QPushButton {{ color: {T().accent}; background: rgba(37,200,192,0.16);"
+            f" border: 1px solid rgba(37,200,192,0.38); border-radius: 8px;"
+            f" padding: 0 14px; font-size: 12px; font-weight: 600; }}"
+            f"QPushButton:hover {{ background: rgba(37,200,192,0.26); }}"
+            f"QPushButton:pressed {{ background: rgba(37,200,192,0.34); }}"
+            f"QPushButton:disabled {{ color: {T().text3}; background: {T().bg3}; border: none; }}"
+        )
+        row.addWidget(self.honor_btn)
+        again = Chip("再来一局", T().text, T().bg3, size=12)
+        again.setFixedHeight(32)
+        again.setCursor(Qt.CursorShape.PointingHandCursor)
+        again.mouseReleaseEvent = lambda e: self._again()  # type: ignore[assignment]
+        row.addWidget(again)
+        lay.addLayout(row)
+
+    def show_overlay(self) -> None:
+        # 结算按钮必须可点击：基类默认是点击穿透
+        self.set_click_through(False)
+        super().show_overlay()
+        self.refresh_honor_state()
+
+    def refresh_honor_state(self) -> None:
+        """自动点赞成功后，已经打开的结算浮层也要同步成“已点赞”。"""
+        if getattr(self.session, "honored", False):
+            self.honor_btn.setText("已点赞")
+            self.honor_btn.setEnabled(False)
+        else:
+            self.honor_btn.setText("点赞队友")
+            self.honor_btn.setEnabled(True)
+
+    def _honor(self) -> None:
+        if not self.session.client:
+            toast("未连接客户端")
+            return
+        if not self.honor_btn.isEnabled():
+            return
+        self.honor_btn.setEnabled(False)
+        self.honor_btn.setText("点赞中…")
+        self.info.setText("正在向客户端提交点赞…")
+        QApplication.processEvents()
+        try:
+            # 结算刚出现时 ballot 还没加载完，等 2.5 秒再下结论；
+            # 以前只读一次，刚好撞上加载就会提示“没有可点赞的队友”。
+            n, msg = self.session.honor_teammates(wait=2.5)
+        except Exception as exc:  # noqa: BLE001
+            n, msg = 0, f"点赞失败：{exc}"
+        self.info.setText(msg)
+        toast(msg)
+        if n or getattr(self.session, "honored", False):
+            self.honor_btn.setText("已点赞")
+            self.honor_btn.setEnabled(False)
+        else:
+            self.honor_btn.setText("点赞队友")
+            self.honor_btn.setEnabled(True)
+
+    def _again(self) -> None:
+        c = self.session.client
+        if not c:
+            toast("未连接客户端")
+            return
+        ok, _ = c.play_again()
+        toast("已返回房间" if ok else "操作失败")
+
+    def anchor_bottom(self) -> None:
+        self.anchor(0.36, 0.78, 0.28, 0.0)
+        self.setFixedHeight(132)
+
+
+class HudManager(QObject):
+    def __init__(self, settings: Settings, session: GameSession, win=None) -> None:
+        super().__init__()
+        self.s = settings
+        self.session = session
+        self.win = win
+        self.ds = get_dataset()
+        self.rec = Recommender(self.ds)
+        self._champ: Optional[ChampSelectOverlay] = None
+        self._hints: Optional[ChampHintsOverlay] = None
+        self._aug: Optional[AugmentOverlay] = None
+        self._shop: Optional[ShopOverlay] = None
+        self._post: Optional[PostGameOverlay] = None
+        self._enabled = True
+        self._last_st: Dict[str, Any] = {}
+        self._warned_fullscreen = False
+        self._last_evals = []
+        # 以前每 1.4 秒对所有半透明顶层窗口 raise 一次，会强制 DWM 重新合成，
+        # 视觉上就是周期性闪一下；顶层窗口本身已有 StayOnTop，不需要轮询抬升。
+        self._was_down = False
+        self._click_timer = QTimer(self)
+        self._click_timer.setInterval(50)
+        self._click_timer.timeout.connect(self._poll_card_click)
+        self._click_timer.start()
+        now = time.monotonic()
+        self._champ_last_seen = 0.0
+        self._shop_was_open = False
+        self._shop_open_since = 0.0
+        self._shop_block_until = 0.0
+        self._shop_manual_until = 0.0
+        self._shop_build_key: tuple = ()
+        self._last_champ_rows: List[Dict[str, Any]] = []
+        self._last_champ_rows_ts = 0.0
+        # 商店打开后 session 不会为“等待 0.2 秒”再发一次状态，需要自己复查一次。
+        self._shop_recheck = QTimer(self)
+        self._shop_recheck.setSingleShot(True)
+        self._shop_recheck.setInterval(230)
+        self._shop_recheck.timeout.connect(lambda: self.on_state(self._last_st) if self._last_st else None)
+        self._champ_recheck = QTimer(self)
+        self._champ_recheck.setSingleShot(True)
+        self._champ_recheck.setInterval(1250)
+        self._champ_recheck.timeout.connect(lambda: self.on_state(self._last_st) if self._last_st else None)
+        app = QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self)
+
+    # ---------------------------------------------------------- 懒加载
+    @property
+    def champ(self) -> ChampSelectOverlay:
+        if self._champ is None:
+            self._champ = ChampSelectOverlay(self.s, self.session)
+        return self._champ
+
+    @property
+    def hints(self) -> ChampHintsOverlay:
+        if self._hints is None:
+            self._hints = ChampHintsOverlay(self.s, self.session)
+        return self._hints
+
+    @property
+    def aug(self) -> AugmentOverlay:
+        if self._aug is None:
+            self._aug = AugmentOverlay(self.s, self.session)
+        return self._aug
+
+    @property
+    def shop(self) -> ShopOverlay:
+        if self._shop is None:
+            self._shop = ShopOverlay(self.s, self.session)
+        return self._shop
+
+    @property
+    def post(self) -> PostGameOverlay:
+        if self._post is None:
+            self._post = PostGameOverlay(self.s, self.session)
+        return self._post
+
+    # ---------------------------------------------------------- 状态路由
+    @staticmethod
+    def _shop_block_deadline(st: Dict[str, Any], now: float, current: float) -> float:
+        """海克斯卡还在时给商店续 0.9s 封锁；卡已点掉（pending）不再续期。"""
+        if st.get("candidates"):
+            return max(current, now + 0.9)
+        return current
+
+    def on_state(self, st: Dict[str, Any]) -> None:
+        self._last_st = st
+        if not self._enabled:
+            return
+        phase = st.get("phase") or ""
+        o = self.s.overlay
+        now = time.monotonic()
+        candidates = st.get("candidates") or []
+
+        # 独占全屏 → 浮层可能不显示，提示一次
+        if st.get("fullscreen") and not self._warned_fullscreen:
+            self._warned_fullscreen = True
+            toast("检测到全屏模式：浮层可能被遮挡，建议在游戏设置里改为「无边框」", 4200)
+
+        if phase == "ChampSelect":
+            self._champ_last_seen = now
+            self._champ_recheck.stop()
+        elif phase in ("", "None") and self._champ is not None and self._champ.isVisible():
+            if not self._champ_recheck.isActive():
+                self._champ_recheck.start()
+        else:
+            self._champ_recheck.stop()
+
+        # 商店 UI 必须稳定打开 0.2 秒才允许出现，避免 OCR 单帧抖动就弹窗。
+        shop_open = bool(st.get("shop_open"))
+        if shop_open and not self._shop_was_open:
+            self._shop_open_since = now
+            self._shop_recheck.start()
+        if not shop_open:
+            self._shop_open_since = 0.0
+            self._shop_recheck.stop()
+        self._shop_was_open = shop_open
+        shop_ready = bool(shop_open and now - self._shop_open_since >= 0.20)
+
+        # 只有“海克斯卡还在屏幕上”时才封锁商店。pending_pick 表示卡已经被点掉，
+        # 这时再封锁会把 shop_block_until 每帧续期，商店永远弹不出来。
+        self._shop_block_until = self._shop_block_deadline(st, now, self._shop_block_until)
+        if now < self._shop_block_until:
+            shop_ready = False
+
+        champ_grace = bool(
+            phase in ("", "None")
+            and self._champ is not None
+            and self._champ.isVisible()
+            and now - self._champ_last_seen < 1.2
+        )
+        plan = plan_overlays(st, o, shop_ready=shop_ready, champ_grace=champ_grace)
+
+        # 先隐藏不该显示的，顺序上先收商店，防止它压住即将出现的海克斯。
+        # 正在 Ctrl+拖动的商店不要被 OCR 抖动收掉，松手后下一帧再按策略处理。
+        manual_shop = bool(
+            time.monotonic() < self._shop_manual_until
+            and not (plan.augments or plan.champ or plan.post)
+        )
+        if not plan.shop and self._shop is not None and not self._shop.dragging() and not manual_shop:
+            self._hide(self._shop)
+        if not plan.augments and self._aug is not None:
+            self._hide(self._aug)
+        if not plan.champ and self._champ is not None:
+            self._hide(self._champ)
+        if not plan.post and self._post is not None:
+            self._hide(self._post)
+        if self._hints is not None:
+            self._hide(self._hints)
+
+        if plan.champ:
+            try:
+                rows = self._players_from_state(st)
+                if rows:
+                    self._last_champ_rows = rows
+                    self._last_champ_rows_ts = now
+                elif self._last_champ_rows and now - self._last_champ_rows_ts < 1.2:
+                    # 队伍数据偶发空一帧时沿用上一组，避免队友列表整段重建闪一下。
+                    rows = self._last_champ_rows
+                self.champ.set_state(st, rows)
+                self.champ.anchor_left()
+                self._show(self.champ)
+            except Exception as exc:  # noqa: BLE001
+                self._overlay_error("champ", exc)
+        elif phase not in ("", "None"):
+            # 明确离开选人阶段才清缓存；短暂 phase 空读保留上一次内容，避免整块重建闪屏。
+            if self._champ is not None:
+                try:
+                    self._champ.reset()
+                except Exception as exc:  # noqa: BLE001
+                    self._overlay_error("champ.reset", exc)
+
+        if plan.augments:
+            try:
+                champ = self.ds.champ(st.get("champion_id") or 0)
+                state = PickState(
+                    champion_id=st.get("champion_id") or None,
+                    stage=st.get("stage", 1),
+                    picked=list(st.get("picked") or []),
+                    candidates=list(candidates),
+                    transformed=bool(st.get("transformed")),
+                )
+                evals = self.rec.evaluate(state)
+                self._last_evals = evals
+                # 卡片位置必须和屏幕上的三张一一对应：按候选识别顺序排，不按分数重排
+                by_id = {e.augment["id"]: e for e in evals}
+                ordered = [by_id[c] for c in candidates if c in by_id] or evals
+                rank = {e.augment["id"]: i + 1 for i, e in enumerate(sorted(evals, key=lambda x: -x.score))}
+                self.aug.set_state(st, ordered, champ, rank)
+                self.aug.anchor_to_region()
+                self._show(self.aug)
+            except Exception as exc:  # noqa: BLE001
+                # 海克斯评分失败不能连坐装备浮层：先记日志，后面的 shop 分支照常执行。
+                self._overlay_error("augments", exc)
+
+        if plan.shop:
+            try:
+                self._refresh_shop(st)
+                if not self.shop.dragging():
+                    self.shop.anchor_right()
+                    self._show(self.shop)
+            except Exception as exc:  # noqa: BLE001
+                self._overlay_error("shop", exc)
+                # 数据重算失败时仍显示上一次的出装，不能让整个面板消失。
+                try:
+                    if not self.shop.dragging():
+                        self.shop.anchor_right()
+                        self._show(self.shop)
+                except Exception as exc2:  # noqa: BLE001
+                    self._overlay_error("shop.fallback", exc2)
+
+        if plan.post:
+            try:
+                self.post.info.setText("点赞可以提升队友评价；「再来一局」会回到房间。")
+                self.post.refresh_honor_state()
+                self.post.anchor_bottom()
+                self._show(self.post)
+            except Exception as exc:  # noqa: BLE001
+                self._overlay_error("post", exc)
+
+    def _card_candidates(self, st: Dict[str, Any]) -> List[Dict[str, Any]]:
+        ids = list(st.get("bench") or []) + list(st.get("offer_ids") or [])
+        out = []
+        seen = set()
+        for cid in ids:
+            c = self.ds.champ(cid)
+            if c and int(c.get("id") or 0) not in seen:
+                seen.add(int(c.get("id") or 0))
+                out.append(c)
+        out.sort(key=lambda c: ({"S": 5, "A": 4, "B": 3, "C": 2, "D": 1}.get(str(c.get("tier") or "-")[:1].upper(), 0),
+                                c.get("wr") or 0), reverse=True)
+        return out[:3]
+
+    def _players_from_state(self, st: Dict[str, Any]) -> List[Dict[str, Any]]:
+        party = st.get("party") or []
+        # my_team 的顺序不固定，而且第一项可能是自己；以前把本地玩家当成「队友1」，
+        # 当名字还没加载时就会显示一排“队友1”。这里只取非本地玩家。
+        team = [p for p in (st.get("my_team") or []) if not p.get("is_local")]
+        rows = []
+        for i, p in enumerate(team[:4]):
+            sid = p.get("summoner_id")
+            premade = party.index(sid) if sid in party else None
+            name = p.get("name") or "队友数据加载中…"
+            rows.append({"name": name, "premade": premade, "wr": None})
+        return rows
+
+    def _refresh_shop(self, st: Dict[str, Any]) -> None:
+        key = (
+            int(st.get("champion_id") or 0),
+            int(st.get("stage") or 1),
+            tuple(st.get("picked") or []),
+            bool(st.get("transformed")),
+        )
+        # 以前每 0.5 秒重算一次出装并清空重建列表，商店面板一直轻微闪。
+        if key == self._shop_build_key:
+            return
+        self._shop_build_key = key
+        champ = self.ds.champ(st.get("champion_id") or 0)
+        state = PickState(
+            champion_id=st.get("champion_id") or None,
+            stage=st.get("stage", 1),
+            picked=list(st.get("picked") or []),
+        )
+        builds = self.rec.item_builds(state)
+        picked = [self.ds.aug(a) for a in state.picked if self.ds.aug(a)]
+        self.shop.set_builds(builds, champ, picked)  # type: ignore[arg-type]
+
+    # ---------------------------------------------------------- 显示控制
+    def eventFilter(self, obj, ev):  # noqa: ANN001
+        try:
+            if ev.type() == QEvent.Type.MouseButtonPress and ev.button() == Qt.MouseButton.LeftButton:
+                if self._aug is not None and self._aug.isVisible() and self.session.st.candidates:
+                    sx, sy, sw, sh = self._aug.screen_rect()
+                    p = ev.globalPosition()
+                    fx, fy = (p.x() - sx) / max(1, sw), (p.y() - sy) / max(1, sh)
+                    # 只有真正点在候选卡附近才算已选；随手左键不再误推进轮次。
+                    if self.session.card_at(fx, fy):
+                        self.session.mark_picked_external(fx, fy)
+        except Exception:  # noqa: BLE001
+            pass
+        return super().eventFilter(obj, ev)
+
+    def _poll_card_click(self) -> None:
+        """全局检测点击三张海克斯卡：不等 OCR 空读，点下即收起浮层。"""
+        if self._aug is None or not self._aug.isVisible() or not self.session.st.candidates:
+            self._was_down = False
+            return
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            state = ctypes.windll.user32.GetAsyncKeyState(0x01)
+            # 低 1 位表示“自上次查询以来按过”，能捕捉到很短的点击；高 1 位表示当前按住
+            down = bool(state & 0x8000)
+            pressed_since = bool(state & 0x0001)
+            if (down and not self._was_down) or pressed_since:
+                pt = wintypes.POINT()
+                ctypes.windll.user32.GetCursorPos(ctypes.byref(pt))
+                sx, sy, sw, sh = self._aug.screen_rect()
+                fx, fy = (pt.x - sx) / max(1, sw), (pt.y - sy) / max(1, sh)
+                # 只在点击落点属于某张候选卡时收起；位置映射见 GameSession.card_at。
+                if self.session.card_at(fx, fy):
+                    self.session.mark_picked_external(fx, fy)
+            self._was_down = down
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _show(self, ov: OverlayWindow) -> None:
+        # 已可见就不要再 raise：每次状态刷新都抬升顶层窗口会造成周期性闪烁。
+        if not ov.isVisible():
+            try:
+                ov.show_overlay()
+            except Exception as exc:  # noqa: BLE001
+                self._overlay_error(ov.name, exc)
+
+    def _hide(self, ov: OverlayWindow) -> None:
+        if ov.isVisible():
+            try:
+                ov.hide_overlay()
+            except Exception as exc:  # noqa: BLE001
+                self._overlay_error(ov.name, exc)
+
+    def _overlay_error(self, name: str, exc: BaseException) -> None:
+        """单个浮层出错只记日志，不能中断后续浮层的显示。
+
+        以前 recommender 一个字段为 None 抛异常，会直接跳出 on_state，
+        结果海克斯和装备浮层一起“弹不出来”，日志里也看不到原因。
+        """
+        try:
+            with open(paths.log_path(), "a", encoding="utf-8") as f:
+                f.write(f"[overlay:{name}] {type(exc).__name__}: {exc}\n")
+                f.write(traceback.format_exc() + "\n")
+        except Exception:  # noqa: BLE001
+            pass
+
+    def toggle_key(self, key: str) -> None:
+        if key == "shop" and self._shop is None:
+            # OCR 没命中时 Alt+2 不能什么都不做：按当前对局状态强制建一次，
+            # 给自动识别留一个可靠的手动兜底。
+            st = self._last_st or {}
+            if st.get("phase") != "InProgress":
+                toast("进入对局后才能打开装备推荐")
+                return
+            try:
+                self._refresh_shop(st)
+            except Exception as exc:  # noqa: BLE001
+                self._overlay_error("shop.toggle", exc)
+            if self._shop is None:
+                toast("装备推荐暂时没有数据")
+                return
+            self._shop_manual_until = time.monotonic() + 8.0
+            self.shop.anchor_right()
+            self._show(self.shop)
+            return
+        ov = {"aug": self._aug, "shop": self._shop, "damage": self._post}.get(key)
+        if ov is None:
+            return
+        if ov.isVisible():
+            if key == "shop":
+                self._shop_manual_until = 0.0
+            self._hide(ov)
+        else:
+            if key == "shop":
+                self._shop_manual_until = time.monotonic() + 8.0
+            self._show(ov)
+
+    def toggle_visible(self) -> None:
+        self._enabled = not self._enabled
+        if not self._enabled:
+            self.close_all()
+            toast("浮层已隐藏")
+        else:
+            toast("浮层已启用")
+            if self._last_st:
+                self.on_state(self._last_st)
+
+    def apply_settings(self) -> None:
+        # 选人、商店、结算都有可点击控件，必须接收鼠标；只有海克斯浮层保持穿透。
+        interactive = (self._champ, self._shop, self._post)
+        for ov in (self._champ, self._aug, self._shop, self._post):
+            if ov is not None:
+                ov.setWindowOpacity(max(0.3, self.s.overlay.opacity / 100))
+                ov.set_click_through(False if ov in interactive else self.s.overlay.click_through)
+                ov.reposition()
+
+    def close_all(self) -> None:
+        for ov in (self._champ, self._hints, self._aug, self._shop, self._post):
+            if ov is not None:
+                ov.close()
+
+    # ---------------------------------------------------------- 预览
+    def _demo_state(self) -> Dict[str, Any]:
+        champ = self.ds.champ(157) or self.ds.champions[0]
+        top = self.ds.top_augments(champ["id"], 2, 6)
+        cands = [a["id"] for a in top[:3]]
+        picked = [top[4]["id"]] if len(top) > 4 else []
+        return {
+            "phase": "InProgress", "connected": True, "summoner": "演示召唤师#12345",
+            "champion_id": champ["id"], "stage": 2, "candidates": cands, "picked": picked,
+            "pending_pick": [], "transformed": False, "ocr_ms": 34, "ocr_backend": "winrt",
+            "bench": [c["id"] for c in self.ds.champions[1:6]],
+            "my_team": [
+                {"name": "演示召唤师", "champion": champ["id"], "summoner_id": 1, "is_local": True},
+                {"name": "开黑队友A", "champion": self.ds.champions[5]["id"], "summoner_id": 2},
+                {"name": "开黑队友B", "champion": self.ds.champions[6]["id"], "summoner_id": 3},
+                {"name": "路人玩家", "champion": self.ds.champions[7]["id"], "summoner_id": 9},
+            ],
+            "party": [1, 2, 3], "shop_open": True, "timer": 24,
+            "their_team": [c["id"] for c in self.ds.champions[8:13]],
+        }
+
+    def preview(self, key: str) -> None:
+        st = self._demo_state()
+        if key == "champ":
+            st["phase"] = "ChampSelect"
+            rows = [{"name": "演示召唤师（我）", "premade": 0, "wr": 0.57},
+                    {"name": "开黑队友A", "premade": 1, "wr": 0.52},
+                    {"name": "开黑队友B", "premade": 2, "wr": 0.49},
+                    {"name": "路人玩家", "premade": None, "wr": 0.51}]
+            self.champ.set_state(st, rows)
+            self.champ.anchor_left()
+            self._show(self.champ)
+            # 卡面提示层的 XY 校准还不稳定，先关闭，避免再次出现压灰/错位/闪烁。
+            if self._hints is not None:
+                self._hide(self._hints)
+        elif key == "aug":
+            champ = self.ds.champ(st["champion_id"])
+            state = PickState(champion_id=st["champion_id"], stage=st["stage"], picked=st["picked"], candidates=st["candidates"])
+            evals = self.rec.evaluate(state)
+            self._last_evals = evals
+            self.aug.set_state(st, evals, champ)
+            self.aug.anchor_to_region()
+            self._show(self.aug)
+        elif key == "shop":
+            st["shop_open"] = True
+            self._refresh_shop(st)
+            self.shop.anchor_right()
+            self._show(self.shop)
+        elif key == "post":
+            self.post.info.setText("演示：点赞 / 再来一局 按钮")
+            self.post.anchor_bottom()
+            self._show(self.post)
+
+    def preview_all(self, suffix: str = "") -> None:
+        """截图用：依次显示并抓图。"""
+        from ...core import paths
+
+        out = paths.user_dir() / "shots"
+        out.mkdir(exist_ok=True)
+        for key in ("champ", "aug", "shop"):
+            self.preview(key)
+            for ov in (self._champ, self._aug, self._shop):
+                if ov is not None and ov.isVisible():
+                    ov.grab().save(str(out / f"{key}{suffix}.png"))
+        self.close_all()

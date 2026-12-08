@@ -1,0 +1,186 @@
+# Codebuddy 接手说明
+
+最后更新：2026-12-08 · 当前版本：**1.0.105**
+
+## 0. 最重要的事
+
+- **项目根目录是 `E:\HaiDouAssistant`**，不是 WorkBuddy 的 space 目录
+  （`C:\Users\86130\WorkBuddy\spaces\2026_12_01_14-29-25` 只是会话工作区，不是源码）。
+- 版本号在 `app/core/paths.py` 的 `VERSION`，当前为 `1.0.105`。
+- 项目**还没有 git**。接手后第一件事建议初始化版本库，至少把 `app/`、`build/`、`docs/`、`run.py`、`requirements.txt` 纳入版本控制。
+- **不要删除**：
+  - `%APPDATA%\HexVect\`：用户设置、战绩、日志、截图。
+  - `release/`、`dist/`：给用户的分发包。
+  - `_stale_builds/`：历史构建，仅供排查，不参与运行。
+- 用户不玩游戏时也能启动程序；客户端未连接时显示“未连接”是正常的。
+
+## 1. 产品是什么
+
+HexVect 是《英雄联盟》国服「海克斯大乱斗」的 Windows 桌面助手：
+
+- 选人阶段：英雄强度、候选/备战席、队友开黑标记、点击锁定。
+- 海克斯三选一：OCR 识别三张卡，在卡下方显示推荐、胜率、选取率、轮次、组合。
+- 商店：按已选海克斯给出装推荐，可拖动。
+- 战绩/对局/英雄数据/社交/工具箱。
+- 自动化：自动接受、赛后自动点赞、自动返回房间、自动切召唤师技能（默认开启，但属于中高风险功能）。
+
+**硬约束（不要破坏）：**
+
+- 只调用官方客户端本地 LCU REST 接口（读取本机 lockfile 的端口/口令）。
+- 只截本地屏幕做 OCR；不注入、不读游戏内存、不解析封包、不改游戏/客户端文件、不做反作弊对抗。
+- 识别不到就显示未识别，不能猜；自动化要有开关和风险提示。
+- 详见 `docs/SAFETY.md`、`docs/data-source.md`、`README.md`。
+
+## 2. 技术栈
+
+- Python 3.13、PySide6（Qt Widgets）、numpy、mss、requests、psutil。
+- OCR：Windows 自带 WinRT 中文 OCR（首选），RapidOCR 可选但未随包分发。
+- 打包：PyInstaller；当前**目录版**可用，onefile 在 Qt6Core 解压阶段不稳定，不要作为主分发包。
+- 数据：`app/data/*.json` + `aug_icons/`，构建脚本 `app/tools/build_dataset.py`。
+- 入口：`run.py` → `app/main.py`。
+
+## 3. 常用命令
+
+在 `E:\HaiDouAssistant` 下执行：
+
+```powershell
+# 打包前回归（必须通过，否则不要出包）
+python build/check_regressions.py
+
+# 开发态启动
+python run.py
+
+# 目录版打包（推荐）
+python build/build_exe.py
+
+# 生成离线数据（会访问数据源，谨慎）
+python app/tools/build_dataset.py
+```
+
+- 产物：`E:\HaiDouAssistant\dist\HexVect\HexVect.exe`。
+- 打包前确保没有 `HexVect.exe` 正在运行；旧 `dist\HexVect` 要先移走/改名，否则 PyInstaller 删除目录可能失败。
+- `build/build_portable.py` 是单文件版，当前在解压 `PySide6\Qt6Core.dll` 时会失败，**不要用它替代目录版**。
+- 便携版是在目录版基础上额外复制 VC 运行库并加启动脚本，参考 `release/HexVect_Windows_1105/`。
+
+## 4. 当前代码状态
+
+### 1.0.104（已完成）
+
+- 结算自动点赞：
+  - ballot 缺 `votePool` 时按至少 1 票处理；
+  - 兼容 `eligibleAllies/eligiblePlayers` 和嵌套 `summonerId`；
+  - `gameId=0` 时省略该字段；
+  - 结算数据空时退避重试约 22 次；
+  - 新结算重置上一局 `_honored`；
+  - 点赞后再读 ballot 确认，返回房间延迟 650ms。
+- 已在 `build/check_regressions.py` 加“无 votePool 也能点赞”的回归。
+
+### 1.0.105（已完成）
+
+- 海克斯 OCR：
+  - `screen.py` 的 `augments` 区域改成卡名带：
+    `Region(0.19, 0.34, 0.62, 0.13)`；
+  - OCR 前用 `prepare_augment_frame()` 做亮度拉伸/反色/2 倍放大；
+  - `_on_ocr` 只在标题行取名字，3 张以上高置信度单帧直接采用，否则两帧防抖；
+  - 重识别 0.4s，balanced/quality 下 InGame 轮询约 100ms。
+- 用一张 2560×1440 的真实三选一截图测试，3 张名字全部识别正确。
+- 回归新增“描述行不能生成候选”断言。
+
+### 还没做/需要真机验证
+
+1. 自动点赞的最终效果要在真实结算界面验证；接口返回成功不等于客户端一定落盘，代码会提示“客户端确认有延迟”。
+2. 海克斯名字带是按国服 16:9、标准 UI 缩放实测的。用户如果改 UI 缩放/窗口模式/分辨率，区域可能偏；工具箱 → 区域校准可调 `海克斯三选一`。
+3. 商店打开时当前会跳过海克斯 OCR（避免装备名误判）。如果以后要支持“商店开着也能识别卡”，需要先做卡框/金边检测，不能直接放开区域。
+4. `README.md` 的细节可能落后于代码（版本标题已更新），以 `paths.py` 和 `docs/HANDOFF.md` 的历史记录为准。
+5. 旧构建在 `_stale_builds/`，排查旧版本可以看，但**不要把它当成当前源码**。
+
+## 5. 给 Codebuddy 的最小上下文
+
+打开 `E:\HaiDouAssistant` 后，让它先读：
+
+- `docs/CODEBUDDY_HANDOFF.md`（本文）
+- `docs/SAFETY.md`
+- `docs/data-source.md`
+- `README.md`
+- `app/core/config.py`
+- `app/core/paths.py`
+- `app/services/session.py`
+- `app/services/ocr.py`
+- `app/services/screen.py`
+- `app/services/lcu.py`
+- `app/services/recommender.py`
+- `app/ui/overlay/hud.py`
+- `app/ui/overlay/augments.py`
+- `build/check_regressions.py`
+- `build/build_exe.py`
+
+不需要读：
+- `_stale_builds/`
+- `dist/`、`release/` 里的二进制
+- `build/*.png` 的调试截图
+- `%APPDATA%\HexVect`（用户隐私数据）
+
+## 6. 用户需要给 Codebuddy 的信息
+
+1. **项目路径**：`E:\HaiDouAssistant`。
+2. **当前目标**：例如“把海克斯识别做得更稳/更快”“修某个页面布局”等。
+3. **复现信息**：
+   - 游戏分辨率、显示模式（无边框/窗口/全屏）、UI 缩放；
+   - 问题截图/录屏（尤其三选一界面、结算界面）；
+   - `%APPDATA%\HexVect\app.log`（发生问题后复制一份，注意里面可能有玩家名）；
+   - 期望行为 vs 实际行为。
+4. **环境信息**：Windows 版本、Python 版本、是否安装中文 OCR 语言包。
+5. **不要提供**：QQ/微信账号密码、Riot 账号密码、lockfile 中的 token/端口、支付信息。LCU 的本地 token 程序会自己读，不需要给。
+6. **数据/合规要求**：不要上传玩家战绩；不要接未授权数据源；改动自动化功能前先确认风险。
+
+## 7. 可以直接发给 Codebuddy 的开场提示
+
+```text
+你接手一个已有的 Windows 桌面项目 HexVect，项目根目录：
+E:\HaiDouAssistant
+
+不要打开 C:\Users\86130\WorkBuddy\spaces\...，那只是会话工作区，不是源码。
+
+先按顺序阅读：
+1. docs/CODEBUDDY_HANDOFF.md
+2. docs/SAFETY.md
+3. docs/data-source.md
+4. app/services/session.py、ocr.py、screen.py、lcu.py
+5. build/check_regressions.py、build/build_exe.py
+
+项目是《英雄联盟》国服海克斯大乱斗助手，Python 3.13 + PySide6。
+硬约束：只调用官方客户端本地 LCU 接口 + 本地屏幕 OCR；不注入、不读游戏内存、
+不解析封包、不改客户端文件、不做反作弊对抗。不要删除用户数据目录
+%APPDATA%\HexVect，也不要直接删除 dist/release/_stale_builds。
+
+当前版本 1.0.105，当前任务是：
+【在这里写你要它做的事】
+
+工作流程：
+- 先运行 python build/check_regressions.py，确认基线通过；
+- 改动后先跑回归，再运行 python run.py 做冒烟；
+- 打包用 python build/build_exe.py（目录版）；不要用 onefile 版作为主分发包；
+- 如果涉及 OCR/浮层，先看用户提供的截图和 app.log，再改；
+- 不确定的游戏内行为先问我，不要猜接口字段。
+
+先告诉我你读完后对项目结构、当前状态和风险的理解，再开始改代码。
+```
+
+## 8. 交接检查清单
+
+- [ ] Codebuddy 打开的是 `E:\HaiDouAssistant`。
+- [ ] 已确认 `python build/check_regressions.py` 通过。
+- [ ] 已确认当前版本号 `1.0.105`。
+- [ ] 已说明哪些目录不能删。
+- [ ] 已提供最近一次问题截图/日志。
+- [ ] 已说明当前任务和验收标准。
+- [ ] 已确认不提供账号密码、token、玩家隐私数据。
+- [ ] 如要长期维护，已 `git init` 并做首次提交（建议把 `dist/`、`release/`、`_stale_builds/`、`build/pyi/` 加入 `.gitignore`）。
+
+## 9. 验收标准（通用）
+
+- `python build/check_regressions.py` 输出 `regressions OK`。
+- `python run.py` 能正常打开主界面，不出现未处理异常。
+- `python build/build_exe.py` 能生成 `dist/HexVect/HexVect.exe`。
+- 改动涉及 OCR 时，必须用至少一张真实三选一截图验证三张卡名/顺序。
+- 改动涉及点赞时，必须说明是否在真实结算界面验证过；没有验证要明确写“未真机验证”。

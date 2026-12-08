@@ -1,0 +1,517 @@
+"""打包前回归：把曾经反复出现的问题固化成断言。
+
+只测纯逻辑，不启动 GUI，几秒钟跑完。任何一条失败都不允许打包。
+"""
+from __future__ import annotations
+
+import os
+import sys
+import time
+import types
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+# 低内存机器上 OpenBLAS 会为每个线程预留大块缓冲，回归只需要单线程。
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+
+from app.services.ocr import Line, OcrResult  # noqa: E402
+from app.services.overlay_policy import plan_overlays  # noqa: E402
+from app.services.screen import DEFAULT_REGIONS  # noqa: E402
+from app.services.session import GameSession  # noqa: E402
+
+
+def check_overlay_policy() -> None:
+    o = types.SimpleNamespace(champ_select=True, augments=True, shop=True, post_game=True)
+    base = dict(
+        connected=True, champion_id=1, bench=[], offer_ids=[], my_team=[], their_team=[],
+        party=[], candidates=[], pending_pick=[], picked=[], stage=1, timer=20,
+        shop_open=False, augment_visible=False,
+    )
+
+    def plan(phase: str, **kw):
+        st = dict(base)
+        st.update(kw)
+        st["phase"] = phase
+        return plan_overlays(st, o, shop_ready=kw.pop("shop_ready", True))
+
+    assert plan("ChampSelect").champ and not plan("ChampSelect").shop
+    assert not plan("Lobby", shop_open=True).shop
+    assert not plan("InProgress", shop_open=True, candidates=[1, 2, 3]).shop
+    assert plan("InProgress", shop_open=True, candidates=[1, 2, 3]).augments
+    # 选完海克斯后 pending_pick 只用于确认，不应永久压住商店
+    assert plan("InProgress", shop_open=True, pending_pick=[1, 2, 3]).shop
+    assert not plan("EndOfGame", shop_open=True).shop
+    assert plan("EndOfGame").post
+    assert not plan("InProgress", shop_open=True, augment_visible=True).shop
+    assert plan("InProgress", shop_open=True).shop
+
+
+def check_shop_text_detection() -> None:
+    class St:
+        shop_open = False
+        ocr_text = ""
+        ocr_ms = 0
+        ocr_backend = ""
+        ocr_seen = 0
+
+    obj = types.SimpleNamespace(
+        st=St(), _shop_seen=0, _emit=lambda *a: None,
+        _augment_names=[], _name_to_id={}, _last_candidate_seen=0, _empty_hits=0,
+        _update_candidates=lambda f: None, _note_empty_augment=lambda: None,
+        _regions=dict(DEFAULT_REGIONS), _augment_positions={},
+    )
+    obj._augment_candidates = types.MethodType(GameSession._augment_candidates, obj)
+
+    def feed(tag: str, text: str) -> bool:
+        obj.st.shop_open = False
+        obj._shop_seen = 0
+        GameSession._on_ocr(obj, OcrResult(lines=[Line(text)], tag=tag))
+        return bool(obj.st.shop_open)
+
+    # 海克斯/装备提示里的词不能误判成商店
+    assert not feed("augments", "推荐装备 购买 装备商店")
+    assert not feed("shop", "推荐 装备 商店 搜索")
+    # 商店专属页签才允许打开
+    assert feed("shop", "所有物品")
+    assert feed("shop", "配装方案")
+    assert feed("shop", "可合成")
+    assert feed("shop", "搜索物品")
+    # 商店底部购买栏也能作为兜底信号，但不能只凭“推荐/装备/商店”就误开
+    assert feed("shop", "购买装备 金币")
+    assert not feed("shop", "推荐 装备 商店 搜索")
+
+
+def check_shop_screen_regions() -> None:
+    """关闭海克斯浮层时商店仍要识别；pending_pick 不能把商店 OCR 永久挡住。"""
+    class St:
+        candidates: list = []
+        pending_pick = [1, 2, 3]
+        shop_open = False
+
+    o = types.SimpleNamespace(augments=False, shop=True, champ_select=False)
+    obj = types.SimpleNamespace(st=St(), s=types.SimpleNamespace(overlay=o))
+    assert GameSession._screen_regions(obj, "InProgress") == ["shop"]
+    o.augments = True
+    assert GameSession._screen_regions(obj, "InProgress") == ["augments", "shop"]
+    St.candidates = [1, 2, 3]
+    assert GameSession._screen_regions(obj, "InProgress") == ["augments"]
+    St.candidates = []
+    assert "shop" in GameSession._screen_regions(obj, "InProgress")
+    # 商店已经打开时不要再去 OCR 海克斯卡区域，否则装备名会被误认成海克斯
+    St.shop_open = True
+    assert GameSession._screen_regions(obj, "InProgress") == ["shop"]
+    assert GameSession._screen_regions(obj, "EndOfGame") == []
+
+
+def check_augment_does_not_flash() -> None:
+    """单帧/两帧 OCR 漏读不能清空海克斯候选，否则浮层会反复 hide/show。"""
+    class St:
+        candidates = [1, 2, 3]
+        pending_pick = []
+        augment_visible = True
+        picked = []
+        stage = 1
+
+    obj = types.SimpleNamespace(
+        st=St(), _empty_hits=0, _empty_since=0.0,
+        _last_candidate_seen=time.time(), _emit=lambda *a, **k: None,
+        log=types.SimpleNamespace(emit=lambda *a: None),
+        _last_pick_ts=0.0, _aug_hide_until=0.0,
+    )
+    for _ in range(10):
+        GameSession._note_empty_augment(obj)
+    assert obj.st.candidates == [1, 2, 3], "empty OCR frames must not hide the overlay"
+
+    # 只有 3 秒完全没有候选回包时，_tick 才允许确认本轮结束。
+    obj._last_candidate_seen = time.time() - 3.2
+    obj._last_lcu = time.time()
+    obj._last_screen = time.time()
+    obj.s = types.SimpleNamespace(perf=lambda: {"ocr_interval_ms": 1000})
+    obj._poll_lcu = lambda: None
+    obj._poll_screen = lambda: None
+    GameSession._tick(obj)
+    assert obj.st.candidates == [], "candidate TTL did not confirm selection"
+
+
+def check_candidate_order_and_pick() -> None:
+    """OCR 行序可能是乱的，候选必须按卡面从左到右；点击必须记录实际选中的海克斯。"""
+    from app.services.ocr import Line
+    from app.services.screen import DEFAULT_REGIONS
+
+    class St:
+        candidates = []
+        pending_pick = []
+        augment_visible = True
+        picked = []
+        stage = 1
+        shop_open = False
+        transformed = False
+        ocr_text = ""
+        ocr_ms = 0
+        ocr_backend = ""
+        ocr_seen = 0
+
+    names = ["海克斯甲", "海克斯乙", "海克斯丙"]
+    obj = types.SimpleNamespace(
+        st=St(), _regions=DEFAULT_REGIONS, _augment_names=names,
+        _name_to_id={n: i + 1 for i, n in enumerate(names)},
+        _aug_hide_until=0.0, _last_candidate_seen=0.0,
+        _empty_hits=0, _empty_since=0.0, _candidate_pos={}, _augment_positions={},
+        _emit=lambda *a, **k: None, found=[],
+        _update_candidates=lambda found, immediate=False: setattr(obj, "found", list(found)),
+        _note_empty_augment=lambda: None,
+    )
+    obj._augment_candidates = types.MethodType(GameSession._augment_candidates, obj)
+    # 故意打乱行序：右、左、中
+    res = OcrResult(
+        lines=[
+            Line("海克斯丙", x=600, y=200, w=100, h=30),
+            Line("海克斯甲", x=200, y=200, w=100, h=30),
+            Line("海克斯乙", x=400, y=200, w=100, h=30),
+        ],
+        tag="augments", img_w=1000, img_h=500,
+    )
+    GameSession._on_ocr(obj, res)
+    assert obj.found == [1, 2, 3], f"candidate order not left-to-right: {obj.found}"
+
+    # 点击中间卡 → 记录 2，而不是一律记 0
+    obj.st.candidates = [1, 2, 3]
+    obj._candidate_pos = {1: (0.30, 0.47), 2: (0.50, 0.47), 3: (0.70, 0.47)}
+    obj.ds = types.SimpleNamespace(aug=lambda aid: {"name": names[int(aid) - 1]})
+    obj._last_pick_ts = 0.0
+    obj._aug_hide_until = 0.0
+    obj.card_at = lambda x, y: GameSession.card_at(obj, x, y)
+    obj._is_pool_rewriter = lambda aid: GameSession._is_pool_rewriter(obj, aid)
+    GameSession.mark_picked_external(obj, 0.50, 0.50)
+    assert obj.st.picked == [2], f"picked wrong augment: {obj.st.picked}"
+    assert obj.st.candidates == []
+
+
+def check_honor_request() -> None:
+    class Log:
+        def emit(self, *a) -> None:
+            pass
+
+    class Client:
+        def __init__(self) -> None:
+            self.calls = []
+
+        def honor_ballot(self):
+            return {
+                "eligibleAllies": [{"summonerId": 11, "summonerName": "A"}],
+                "gameId": 987654,
+                "votePool": {"votes": 1},
+                "honoredPlayers": [],
+            }
+
+        def honor_player(self, sid, cat, gid):
+            self.calls.append((int(sid), cat, int(gid)))
+            return True, {}
+
+    obj = types.SimpleNamespace(client=Client(), log=Log(), _honored=False)
+    done, _msg = GameSession.honor_teammates(obj)
+    assert done == 1
+    assert obj.client.calls == [(11, "HEART", 987654)], obj.client.calls
+
+
+def check_honor_retry_and_game_id() -> None:
+    """ballot 的 gameId=0 时要从 gameflow 兜底；服务未就绪要重试一次而不是直接失败。"""
+    from unittest.mock import patch
+
+    from app.services.lcu import honor_error_text
+
+    assert "点赞服务" in honor_error_text({"errorCode": "failed_to_contact_honor_server"})
+    assert "已经点过" in honor_error_text({"errorCode": "already_voted"})
+
+    class Log:
+        def emit(self, *a) -> None:
+            pass
+
+    class Client:
+        def __init__(self) -> None:
+            self.calls = []
+            self.fail_first = True
+
+        def honor_ballot(self):
+            return {
+                "eligibleAllies": [{"summonerId": 22, "summonerName": "B"}],
+                "gameId": 0,
+                "votePool": {"votes": 1},
+                "honoredPlayers": [],
+            }
+
+        def gameflow_session(self):
+            return {"gameData": {"gameId": 301095689078}}
+
+        def honor_player(self, sid, cat, gid):
+            self.calls.append((int(sid), cat, int(gid)))
+            if self.fail_first:
+                self.fail_first = False
+                return False, "failed_to_contact_honor_server"
+            return True, {}
+
+    obj = types.SimpleNamespace(client=Client(), log=Log(), _honored=False, _honor_game_id=0)
+    obj._resolve_game_id = lambda: GameSession._resolve_game_id(obj)
+    obj._honor_transient = GameSession._honor_transient
+    with patch("app.services.session.time.sleep", lambda _s: None):
+        done, msg = GameSession.honor_teammates(obj, wait=0.2)
+    assert done == 1, msg
+    assert obj.client.calls == [
+        (22, "HEART", 301095689078),
+        (22, "HEART", 301095689078),
+    ], obj.client.calls
+
+
+def check_honor_without_vote_pool() -> None:
+    """部分客户端 ballot 不带 votePool，不能把它当成 0 票而自动跳过点赞。"""
+    class Log:
+        def emit(self, *a) -> None:
+            pass
+
+    class Client:
+        def __init__(self) -> None:
+            self.calls = []
+            self.honored = []
+
+        def honor_ballot(self):
+            return {
+                "eligibleAllies": [{"summonerId": 33, "summonerName": "C"}],
+                "gameId": 0,
+                "honoredPlayers": [{"summonerId": x} for x in self.honored],
+            }
+
+        def honor_player(self, sid, cat, gid):
+            self.calls.append((int(sid), cat, int(gid)))
+            self.honored.append(int(sid))
+            return True, {}
+
+        def gameflow_session(self):
+            return {"gameData": {}}
+
+        def eog_stats(self):
+            return {}
+
+    obj = types.SimpleNamespace(client=Client(), log=Log(), _honored=False,
+                                _honor_game_id=0, _honor_gid_next=0.0)
+    obj._resolve_game_id = lambda: GameSession._resolve_game_id(obj)
+    obj._honor_transient = GameSession._honor_transient
+    done, msg = GameSession.honor_teammates(obj, max_votes=1)
+    assert done == 1, msg
+    assert obj.client.calls == [(33, "HEART", 0)], obj.client.calls
+
+
+def check_augment_ignores_description_row() -> None:
+    """标题下方描述里的短词不能变成第 4 个候选。"""
+    from app.services.screen import DEFAULT_REGIONS
+
+    names = ["海克斯甲", "海克斯乙", "海克斯丙", "不动如山"]
+    obj = types.SimpleNamespace(
+        _regions=dict(DEFAULT_REGIONS),
+        _augment_names=names,
+        _name_to_id={n: i + 1 for i, n in enumerate(names)},
+        _augment_positions={},
+    )
+    obj._augment_candidates = types.MethodType(GameSession._augment_candidates, obj)
+    reg = DEFAULT_REGIONS["augments"]
+    W, H = 1000, 400
+
+    def line(text, nx, ny):
+        cx = (nx - reg.x) / reg.w * W
+        cy = (ny - reg.y) / reg.h * H
+        return Line(text, conf=0.96, x=int(cx - 20), y=int(cy - 8), w=40, h=16)
+
+    res = OcrResult(
+        lines=[
+            # 真标题行
+            line("海克斯甲", 0.28, 0.36),
+            line("海克斯乙", 0.50, 0.36),
+            line("海克斯丙", 0.72, 0.36),
+            # 描述行：即使撞上了真实海克斯名，也不能混进候选
+            line("不动如山", 0.50, 0.47),
+            line("不动如山", 0.72, 0.47),
+        ],
+        tag="augments", img_w=W, img_h=H,
+    )
+    found = obj._augment_candidates(res)
+    assert found == [1, 2, 3], found
+
+
+def check_shop_drag_expires() -> None:
+    """拖动时若丢失 release，不能让 _drag 永久残留并挡住之后所有商店显示。"""
+    from app.ui.overlay.shop import ShopOverlay
+
+    obj = types.SimpleNamespace(_drag=(0, 0), _drag_start=None, _drag_ts=time.monotonic() - 10)
+    assert not ShopOverlay.dragging(obj)
+    assert obj._drag is None
+    obj = types.SimpleNamespace(_drag=(0, 0), _drag_start=None, _drag_ts=time.monotonic())
+    assert ShopOverlay.dragging(obj)
+
+
+def check_shop_block_does_not_stick() -> None:
+    """pending_pick 不能每帧把商店封锁期续到未来，否则点完卡商店永远不弹。"""
+    from app.ui.overlay.hud import HudManager
+
+    assert HudManager._shop_block_deadline({"candidates": []}, 10.0, 0.0) == 0.0
+    assert HudManager._shop_block_deadline({"pending_pick": [1, 2, 3]}, 10.0, 0.0) == 0.0
+    assert HudManager._shop_block_deadline({"candidates": [1, 2, 3]}, 10.0, 0.0) == 10.9
+    assert HudManager._shop_block_deadline({"candidates": [1]}, 10.0, 12.0) == 12.0
+
+
+def check_pending_pick_expires() -> None:
+    """点卡后的 pending_pick 必须有 TTL，否则下一轮不推进、商店 OCR 也会被跳过。"""
+    class St:
+        candidates = [1, 2, 3]
+        pending_pick = []
+        picked = []
+        stage = 1
+        shop_open = False
+        augment_visible = True
+
+    obj = types.SimpleNamespace(
+        st=St(), _regions={}, _augment_names=[], _name_to_id={},
+        _candidate_pos={1: (0.3, 0.47), 2: (0.5, 0.47), 3: (0.7, 0.47)},
+        _last_candidate_seen=time.time(), _empty_hits=0, _empty_since=0.0,
+        _emit=lambda *a, **k: None, _last_pick_ts=0.0, _aug_hide_until=0.0,
+        ds=types.SimpleNamespace(aug=lambda aid: {"name": "A"}),
+    )
+    obj.card_at = lambda x, y: GameSession.card_at(obj, x, y)
+    obj._is_pool_rewriter = lambda aid: False
+    GameSession.mark_picked_external(obj, 0.5, 0.5)
+    assert obj.st.pending_pick == [1, 2, 3]
+    assert obj._pending_until > time.time()
+    obj.st.candidates = []
+    obj._last_lcu = time.time()
+    obj._last_screen = time.time()
+    obj.s = types.SimpleNamespace(perf=lambda: {"ocr_interval_ms": 1000})
+    obj._poll_lcu = lambda: None
+    obj._poll_screen = lambda: None
+    obj._pending_until = time.time() - 0.1
+    GameSession._tick(obj)
+    assert obj.st.pending_pick == [], "pending_pick did not expire"
+
+
+def check_shop_groups_and_synergy() -> None:
+    """核心出装必须按流派分组；没选海克斯时联动页也要有可读内容，不能空白。"""
+    from app.services.dataset import get_dataset
+    from app.services.recommender import PickState, Recommender
+
+    ds = get_dataset()
+    rec = Recommender(ds)
+    builds = rec.item_builds(PickState(champion_id=10, stage=2, picked=[]))  # 凯尔
+    titles = [g.get("title") for g in builds.get("core_groups") or []]
+    assert "特效流" in titles and "AP流" in titles, titles
+    # 所有核心装备只能属于一个分组，不能在两个组里重复出现
+    ids = [int(it.get("id") or 0) for g in builds.get("core_groups") or [] for it in g.get("items") or []]
+    assert len(ids) == len(set(ids)), "core item duplicated across groups"
+    synergy = builds.get("synergy") or []
+    assert synergy, "synergy tab is empty before picking augments"
+    assert all(r.get("sub", "").startswith("联动") for r in synergy), [r.get("sub") for r in synergy]
+    sids = [int(r.get("id") or 0) for r in synergy]
+    assert len(sids) == len(set(sids)), "synergy item duplicated"
+
+
+def check_champ_team_skips_local() -> None:
+    from app.ui.overlay.hud import HudManager
+
+    obj = types.SimpleNamespace()
+    rows = HudManager._players_from_state(obj, {
+        "my_team": [
+            {"is_local": True, "name": "Zeus", "summoner_id": 1},
+            {"is_local": False, "name": "队友A", "summoner_id": 2},
+        ],
+        "party": [2],
+    })
+    assert len(rows) == 1
+    assert rows[0]["name"] == "队友A"
+    assert rows[0]["premade"] == 0
+
+
+def check_champ_name_fallback() -> None:
+    from app.services.lcu import parse_champ_select
+
+    parsed = parse_champ_select({
+        "localPlayerCellId": 0,
+        "myTeam": [
+            {"cellId": 0, "summonerId": 1, "gameName": "Zeus", "tagLine": "64937"},
+            {"cellId": 1, "summonerId": 2, "summonerName": "队友A"},
+        ],
+        "theirTeam": [],
+        "benchChampions": [],
+        "actions": [],
+    })
+    assert parsed["my_team"][0]["name"] == "Zeus#64937"
+    assert parsed["my_team"][1]["name"] == "队友A"
+
+
+def check_current_champion_without_completed_action() -> None:
+    """ARAM 里当前英雄已选中但 action 未 completed 时，也不能把当前英雄漏掉。"""
+    from app.services.lcu import parse_champ_select
+
+    parsed = parse_champ_select({
+        "localPlayerCellId": 0,
+        "myTeam": [
+            {"cellId": 0, "summonerId": 1, "championId": 0},
+            {"cellId": 1, "summonerId": 2, "championId": 0},
+        ],
+        "theirTeam": [],
+        "benchChampions": [{"championId": 30}, {"championId": 63}],
+        "actions": [[{"type": "pick", "actorCellId": 0, "championId": 161, "completed": False}]],
+    })
+    assert parsed["my_champion"] == 161
+    assert parsed["my_team"][0]["champion"] == 161
+
+
+def check_champ_identity_fallback() -> None:
+    """锁定后 myTeam.championId 为空时，用 my-selection/current-champion 兜底。"""
+    class Client:
+        def my_selection(self):
+            return {"championId": 10}
+
+        def current_champion(self):
+            return 0
+
+        def summoner_by_id(self, sid):
+            return {"gameName": "队友B", "tagLine": "12345"}
+
+    obj = types.SimpleNamespace(
+        client=Client(), _last_champ_probe=0.0, _summoner_names={},
+    )
+    parsed = {
+        "my_champion": 0,
+        "my_team": [
+            {"is_local": True, "name": "Zeus", "summoner_id": 1, "champion": 0},
+            {"is_local": False, "name": "", "summoner_id": 2, "champion": 0},
+        ],
+    }
+    GameSession._fill_champ_select_identity(obj, parsed)
+    assert parsed["my_champion"] == 10
+    assert parsed["my_team"][0]["champion"] == 10
+    assert parsed["my_team"][1]["name"] == "队友B#12345"
+
+
+def main() -> int:
+    check_overlay_policy()
+    check_shop_text_detection()
+    check_shop_screen_regions()
+    check_augment_does_not_flash()
+    check_candidate_order_and_pick()
+    check_honor_request()
+    check_honor_retry_and_game_id()
+    check_honor_without_vote_pool()
+    check_augment_ignores_description_row()
+    check_shop_drag_expires()
+    check_shop_block_does_not_stick()
+    check_pending_pick_expires()
+    check_shop_groups_and_synergy()
+    check_champ_team_skips_local()
+    check_champ_name_fallback()
+    check_current_champion_without_completed_action()
+    check_champ_identity_fallback()
+    print("regressions OK")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

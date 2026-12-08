@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+
+# 本地构建产物
+build/pyi/
+build/pyi_onefile/
+build/onefile_spec/
+dist/
+release/
+_stale_builds/
+*.log
+
+# 调试截图（build 下的 smoke / probe 图片）
+build/*smoke*.png
+build/*.jpg
+
+# 本机设置/临时文件
+.tmp/
+*.tmp
+settings.local.json
