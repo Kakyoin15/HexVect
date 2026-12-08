@@ -231,8 +231,12 @@ class AugmentOverlay(OverlayWindow):
         self._state_sig = sig
         self.title.setText("海克斯选择")
         bits = []
-        if len(st.get("candidates") or []) >= 4:
+        candidate_count = len(st.get("candidates") or [])
+        if candidate_count >= 4:
             bits.append("4 选 1")
+        elif 1 <= candidate_count <= 2:
+            # 少于三张时不猜缺失的是哪一个，只如实提示卡位未识别。
+            bits.append(f"还有 {3 - candidate_count} 张未识别")
         if st.get("transformed"):
             bits.append("池子已改写")
         self.sub.setText(" · ".join(bits))

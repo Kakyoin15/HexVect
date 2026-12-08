@@ -1,8 +1,8 @@
 """一键打包脚本：python build/build_exe.py [--onefile]
 
 产物：
-  dist/HaiDouAssistant/HaiDouAssistant.exe      （onedir，启动快，推荐）
-  dist/HaiDouAssistant_onefile.exe              （单文件，便于分发）
+  dist/HexVect/HexVect.exe      （onedir，启动快，推荐）
+  dist/HexVect.exe              （onefile，便于分发；Qt6Core 解压不稳定，不作主分发包）
 """
 from __future__ import annotations
 

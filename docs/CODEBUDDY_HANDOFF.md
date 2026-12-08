@@ -1,13 +1,13 @@
 # Codebuddy 接手说明
 
-最后更新：2026-12-08 · 当前版本：**1.0.105**
+最后更新：2026-12-08 · 当前版本：**1.1.0**
 
 ## 0. 最重要的事
 
 - **项目根目录是 `E:\HaiDouAssistant`**，不是 WorkBuddy 的 space 目录
   （`C:\Users\86130\WorkBuddy\spaces\2026_12_01_14-29-25` 只是会话工作区，不是源码）。
-- 版本号在 `app/core/paths.py` 的 `VERSION`，当前为 `1.0.105`。
-- 项目**还没有 git**。接手后第一件事建议初始化版本库，至少把 `app/`、`build/`、`docs/`、`run.py`、`requirements.txt` 纳入版本控制。
+- 版本号在 `app/core/paths.py` 的 `VERSION`，当前为 `1.1.0`。
+- 项目已建立 git：基线提交 `6bf8e02`，回退标签 `v1.0.105`。改代码前先确认 `git status` 干净；出问题用 `git diff` / `git checkout v1.0.105` 回退。
 - **不要删除**：
   - `%APPDATA%\HexVect\`：用户设置、战绩、日志、截图。
   - `release/`、`dist/`：给用户的分发包。
@@ -85,6 +85,20 @@ python app/tools/build_dataset.py
   - 重识别 0.4s，balanced/quality 下 InGame 轮询约 100ms。
 - 用一张 2560×1440 的真实三选一截图测试，3 张名字全部识别正确。
 - 回归新增“描述行不能生成候选”断言。
+
+### 1.1.0（已完成）
+
+- 海克斯识别速度/准确率：
+  - `OcrWorker` 改为按区域优先级取帧：`augments` > 选人 > `shop`，并丢弃排队超过 0.6s 的过期帧；
+  - 原图优先识别（1440p 真实截图 19–24ms），不足 3 张时才用 `prepare_augment_frame` 增强图重试；
+  - `WinRtBackend` 改用整行 word 包围盒并集，宽度过滤才真正生效；
+  - 候选行增加整行宽度（2%~20% 区域宽）与列距（0.095~0.32）校验，描述行更难混入；
+  - 少于 3 张时仍显示已识别卡，并在浮层副标题提示「还有 N 张未识别」；
+  - 商店打开时改为低频（0.55s）探测卡名带，只接受三张卡名逐字命中的强结果，解决整轮漏卡；
+  - 对局中无候选 70ms、有候选 120ms 轮询；0.9s 无回包改 1.5s，避免把暂时漏读误判成本轮结束；
+  - `augment_visible` 现在是真实状态（候选出现置 True，点卡/结束置 False）。
+- 版本号 `app/core/paths.py` 升至 1.1.0；README / 交接文档同步。
+- 回退点：git 标签 `v1.0.105`；旧构建在 `release/HexVect_Windows_1105/`、`release/HexVect_Windows_v1.0.105.zip` 与 `_stale_builds/`。
 
 ### 还没做/需要真机验证
 

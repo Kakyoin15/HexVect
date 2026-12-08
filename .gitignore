@@ -9,6 +9,11 @@ venv/
 build/pyi/
 build/pyi_onefile/
 build/onefile_spec/
+build/pyi_*/
+build/onefile_*/
+build/*_spec/
+build/portable_tmp/
+build/__pycache__/
 dist/
 release/
 _stale_builds/
@@ -16,9 +21,19 @@ _stale_builds/
 
 # 调试截图（build 下的 smoke / probe 图片）
 build/*smoke*.png
+build/*.png
 build/*.jpg
+build/*_out.txt
+build/*_err.txt
+
+# 一次性探测脚本（不是产品代码）
+build/probe_*.py
+build/repro_*.py
+build/build_portable_debug.py
+tools/dev/
 
 # 本机设置/临时文件
 .tmp/
 *.tmp
 settings.local.json
+@AutomationLog.txt

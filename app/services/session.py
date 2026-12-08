@@ -162,6 +162,10 @@ class GameSession(QObject):
         self.ocr_worker = OcrWorker(self.ocr, self._on_ocr)
         self._augment_names = [a["name"] for a in self.ds.augments]
         self._name_to_id = {a["name"]: a["id"] for a in self.ds.augments}
+        # 精确匹配走字典，避免每帧对 234 个名字跑 SequenceMatcher（每行 3~5ms）。
+        self._compact_name = {
+            compact(a["name"]): a["name"] for a in self.ds.augments if a.get("name")
+        }
         self._candidate_lost_at = 0.0
         self._last_candidate_seen = 0.0
         self._empty_since = 0.0
@@ -169,6 +173,8 @@ class GameSession(QObject):
         self._candidate_pos: Dict[int, Tuple[float, float]] = {}
         self._augment_positions: Dict[int, Tuple[float, float]] = {}
         self._augment_confident = False
+        self._augment_raw_frame = None
+        self._augment_raw_ts = 0.0
         self._offer_slots: Dict[str, List[int]] = {}
         self._offer_empty: Dict[str, int] = {}
         self._offer_pending: List[int] = []
@@ -179,7 +185,9 @@ class GameSession(QObject):
         self._stable_hits = 0
         self._empty_hits = 0
         self._timer = QTimer(self)
-        self._timer.setInterval(100)
+        # 25ms tick 只是检查节拍；LCU 仍 0.5s 一次、屏幕按 interval 节流。
+        # 这样“无候选时 70ms 抢帧”才能真正生效（100ms timer 会把 70ms 卡成 100ms）。
+        self._timer.setInterval(25)
         self._timer.timeout.connect(self._tick)
         self._screen_enabled = True
         self._last_emit: Dict[str, Any] = {}
@@ -721,9 +729,10 @@ class GameSession(QObject):
             # 一整个标题带读取，兼容 2 选 1 / 3 选 1 的不同卡位
             regions.append("champ_offer")
         if phase in ("InProgress", "Reconnect"):
-            # 商店面板会盖住海克斯卡区域；此时再 OCR 海克斯，会把装备名误认成
-            # 海克斯候选，触发“商店一开就被海克斯浮层顶掉”的循环。
-            if o.augments and (not self.st.shop_open or self.st.candidates):
+            # 海克斯浮层开启时始终扫描卡名带：商店开着也要扫，否则卡出现时
+            # 会整轮漏识别。_poll_screen 对“商店开着”的情况做低频探测，
+            # _on_ocr 只接受三张卡名逐字命中的强结果，避免装备名误判。
+            if o.augments:
                 regions.append("augments")
             # 海克斯三张卡还在时不扫商店，避免卡面文字误判；卡片消失后（含 pending）立即恢复。
             if o.shop and not self.st.candidates and phase == "InProgress":
@@ -786,12 +795,21 @@ class GameSession(QObject):
             # 海克斯卡是短窗口操作，0.4 秒足够让漏读/动画中的错字快速自愈；
             # 商店面积大，维持 1 秒一次，避免无谓占用。
             retry_after = 0.40 if key == "augments" else 1.0
-            force = now - self._last_ocr.get(key, 0) > retry_after
-            if not (gate.changed(frame) or force):
-                continue
+            if key == "augments" and self.st.shop_open and not self.st.candidates:
+                # 商店开着时商店区域每帧都在变，不能靠画面差分触发；
+                # 低频探测卡名带即可，卡出现最多晚 0.55s，但不会读装备名。
+                retry_after = 0.55
+                if now - self._last_ocr.get(key, 0) <= retry_after:
+                    continue
+            else:
+                force = now - self._last_ocr.get(key, 0) > retry_after
+                if not (gate.changed(frame) or force):
+                    continue
             self._last_ocr[key] = now
             if key == "augments":
-                frame = prepare_augment_frame(frame)
+                # 原图先交给 OCR；只有不足 3 张时 _on_ocr 才会用增强图重试。
+                self._augment_raw_frame = frame
+                self._augment_raw_ts = now
             self.ocr_worker.put(frame, key)
 
     def _publish_offer_slots(self) -> None:
@@ -817,19 +835,20 @@ class GameSession(QObject):
             self._offer_stable_hits = 0
             self._emit()
 
-    def _augment_candidates(self, res: OcrResult) -> List[int]:
-        """从 OCR 行里挑出「卡面标题」，返回按屏幕从左到右排序的海克斯 id。
+    def _augment_read(self, res: OcrResult) -> Tuple[List[int], Dict[int, Tuple[float, float]], bool]:
+        """从 OCR 行里挑出「卡面标题」，返回 (ids, 屏幕坐标, 是否高置信)。
 
         关键不是把每个字都往 234 个名字上硬套，而是先确定标题行：
         - 标题行是同一排、横向分布 2~4 个短文本；
-        - 描述/说明文字在标题下方，不能进入候选；
+        - 标题行比描述行短得多（整行包围盒宽度差 3~5 倍），用宽度直接排除描述；
+        - 同一排的列距必须像三张卡（0.1~0.3 屏宽），防止散落的短词凑成一行；
         - 只接受高相似度 + 高 OCR 置信度的短行，短名字必须完全一致。
-        这样既不会把描述里的词误认成海克斯，也不会把三张卡的顺序排乱。
+
+        这个函数只读不写实例状态：原图结果不够 3 张时还会用增强图再识别一次，
+        最后只采纳其中更好的一份，避免两次解析互相覆盖坐标。
         """
-        self._augment_positions: Dict[int, Tuple[float, float]] = {}
-        self._augment_confident = False
         if not res.lines:
-            return []
+            return [], {}, False
 
         reg = self._regions.get("augments") or DEFAULT_REGIONS["augments"]
         matches: List[Dict[str, Any]] = []
@@ -837,10 +856,19 @@ class GameSession(QObject):
             raw = compact(line.text)
             if not (2 <= len(raw) <= 12):
                 continue
+            # 标题行的整行包围盒只占区域宽度的 2%~12%；描述行通常 >25%。
+            # WinRT 以前只给 words[0] 的矩形，宽度过滤无法生效；ocr.py 已改成整行并集。
+            rel_w = (line.w / res.img_w) if res.img_w else 0.0
+            if rel_w and not (0.012 <= rel_w <= 0.20):
+                continue
             # 4 字以上的名字允许 OCR 错 1 个字（候选只看最上面标题行，误报风险可控）；
             # 2~3 字的名字错一个字就可能撞上另一个海克斯，必须全等。
             min_score = 0.74 if len(raw) >= 4 else 0.82
-            name, score = OcrEngine.best_match(raw, self._augment_names, threshold=min_score)
+            exact = getattr(self, "_compact_name", {}).get(raw)
+            if exact:
+                name, score = exact, 1.0
+            else:
+                name, score = OcrEngine.best_match(raw, self._augment_names, threshold=min_score)
             if not name:
                 continue
             canonical = compact(name)
@@ -869,13 +897,15 @@ class GameSession(QObject):
                 }
             )
         if len(matches) < 2:
-            return []
+            return [], {}, False
 
         # 按 y 聚成“行”。OCR 行序不可靠，先排序再聚类。
+        # 行内 y 抖动只有几个像素；0.045 屏高（1440p 约 65px）足够容错，
+        # 又不会把标题和下一行描述并成同一排。
         matches.sort(key=lambda m: (m["ny"], m["nx"]))
         rows: List[Dict[str, Any]] = []
         for m in matches:
-            if not rows or abs(m["ny"] - rows[-1]["ny"]) > 0.080:
+            if not rows or abs(m["ny"] - rows[-1]["ny"]) > 0.045:
                 rows.append({"ny": m["ny"], "items": [m]})
             else:
                 rows[-1]["items"].append(m)
@@ -886,13 +916,19 @@ class GameSession(QObject):
             items = sorted(row["items"], key=lambda m: (-m["quality"], m["nx"]))
             picked: List[Dict[str, Any]] = []
             for m in items:
-                if all(abs(m["nx"] - q["nx"]) > 0.085 for q in picked):
+                if all(abs(m["nx"] - q["nx"]) > 0.080 for q in picked):
                     picked.append(m)
             picked.sort(key=lambda m: m["nx"])
             if len(picked) < 2:
                 continue
-            if picked[-1]["nx"] - picked[0]["nx"] < 0.20:
+            span = picked[-1]["nx"] - picked[0]["nx"]
+            if span < 0.15 or span > 0.62:
                 continue
+            if len(picked) >= 3:
+                gaps = [picked[i + 1]["nx"] - picked[i]["nx"] for i in range(len(picked) - 1)]
+                # 三/四张卡是等距排布；散落的描述短词很难同时满足列距和总跨度。
+                if min(gaps) < 0.095 or max(gaps) > 0.32:
+                    continue
             valid.append(
                 {
                     "ny": row["ny"],
@@ -901,7 +937,7 @@ class GameSession(QObject):
                 }
             )
         if not valid:
-            return []
+            return [], {}, False
 
         # 取最靠上的一行有效标题：卡面标题永远在描述上方。若按“数量多”排序，
         # 描述里恰好被误认出的几个短词可能凑出更多行，反而把真标题挤掉。
@@ -917,17 +953,20 @@ class GameSession(QObject):
             pos[aid] = (float(m["nx"]), float(m["ny"]))
             if len(out) >= 4:
                 break
-        if len(out) >= 2:
-            self._augment_positions = pos
-            # 3 张以上、每个名字都几乎逐字命中时，卡面已经非常明确，可以单帧直接采用；
-            # 这样从卡面出现到浮层更新只多一次 OCR，不再固定多等一帧。
-            scores = [float(m["score"]) for m in row["items"][: len(out)]]
-            confs = [float(m["conf"]) for m in row["items"][: len(out)]]
-            self._augment_confident = bool(
-                len(out) >= 3 and scores and min(scores) >= 0.95 and min(confs) >= 0.85
-            )
-            return out
-        return []
+        if len(out) < 2:
+            return [], {}, False
+        # 3 张以上、每个名字都几乎逐字命中时，卡面已经非常明确，可以单帧直接采用；
+        # 这样从卡面出现到浮层更新只多一次 OCR，不再固定多等一帧。
+        scores = [float(m["score"]) for m in row["items"][: len(out)]]
+        confs = [float(m["conf"]) for m in row["items"][: len(out)]]
+        confident = bool(len(out) >= 3 and scores and min(scores) >= 0.95 and min(confs) >= 0.85)
+        return out, pos, confident
+
+    def _augment_candidates(self, res: OcrResult) -> List[int]:
+        out, pos, confident = GameSession._augment_read(self, res)
+        self._augment_positions = pos
+        self._augment_confident = confident
+        return out
 
     def _on_ocr(self, res: OcrResult) -> None:
         self.st.ocr_ms = res.elapsed_ms
@@ -1008,14 +1047,48 @@ class GameSession(QObject):
         # 海克斯候选：只认卡面最上面那排标题，不能把下面的描述文字也当成海克斯。
         # 旧逻辑把区域里每一行都拿去做 0.70 模糊匹配，描述里只要出现一个短词
         # （甚至只是字形接近）就会多出一个候选，UI 上看起来就是“推荐了不存在的海克斯”。
-        found = self._augment_candidates(res)
+        found, pos, confident = self._augment_read(res)
+
+        # 原图优先：实测 2560×1440 三选一原图 19~24ms 就能 3/3 读对，而增强图要
+        # 14ms 预处理 + 约 40ms OCR。只有原图不足 3 张时才用增强图重试一次，
+        # 既保留 1.0.105 在难背景上的准确率，又不再让每帧都多付约 34ms。
+        shop_bypass = bool(self.st.shop_open and not self.st.candidates)
+        raw_frame = getattr(self, "_augment_raw_frame", None)
+        raw_age = time.time() - getattr(self, "_augment_raw_ts", 0.0)
+        if len(found) < 3 and raw_frame is not None and res.img_w and not shop_bypass and raw_age <= 0.35:
+            res2 = self.ocr.recognize(prepare_augment_frame(raw_frame))
+            res2.tag = res.tag
+            found2, pos2, confident2 = self._augment_read(res2)
+            if len(found2) > len(found) or (
+                len(found2) == len(found) and found2 and (confident2 or not confident)
+            ):
+                found, pos, confident = found2, pos2, confident2
+                self.st.ocr_ms = res.total_ms + res2.elapsed_ms
+                self.st.ocr_text = res2.text
+                res = res2
+            else:
+                self.st.ocr_ms = res.total_ms
+        else:
+            self.st.ocr_ms = res.total_ms
+        self._augment_positions = pos
+        self._augment_confident = confident
+
+        # 商店开着时，商店大图可能盖住卡面。旧逻辑直接不扫海克斯，卡出现也永远识别不到
+        # （整轮漏卡）。现在允许扫，但只认“3 张卡名都逐字命中”的强结果：
+        # 装备名/描述文字凑不出三列等距、每列都精确匹配的高置信行。
+        if shop_bypass and not (confident and len(found) >= 3):
+            return
+
         if len(found) >= 2:
-            pos = dict(self._augment_positions)
-            self._candidate_pos = pos
+            before = tuple(self.st.candidates)
+            self._candidate_pos = dict(pos)
             self._last_candidate_seen = time.time()
             self._empty_hits = 0
             self._empty_since = 0.0
-            self._update_candidates(found, immediate=bool(self._augment_confident))
+            self._update_candidates(found, immediate=bool(confident))
+            # 只在候选集合真正变化时提示一次，避免每 0.4s 重识别都刷日志。
+            if len(found) < 3 and tuple(self.st.candidates) != before:
+                self.log.emit("warn", f"海克斯只识别到 {len(found)} 张，剩余卡位按未识别处理")
         elif res.tag == "augments":
             # 只读到 1 张也算“卡还在”，不能按空读处理；否则 OCR 漏两张时
             # 候选会在 1 秒内被清掉，下一帧又恢复，浮层就会闪。
@@ -1045,6 +1118,7 @@ class GameSession(QObject):
         if key != cur:
             self._candidates_since = time.time()
         self.st.candidates = list(found)
+        self.st.augment_visible = True
         # 海克斯界面打开时商店不可能同时可用；立即清掉，避免 UI 抢层。
         self.st.shop_open = False
         if not self.st.pending_pick:
@@ -1163,6 +1237,7 @@ class GameSession(QObject):
         self.st.pending_pick = []
         self._pending_until = 0.0
         self.st.candidates = []
+        self.st.augment_visible = False
         self._candidate_pos = {}
         self.st.stage = min(4, max(self.st.stage, len(self.st.picked) + 1))
         self._emit()
@@ -1173,7 +1248,7 @@ class GameSession(QObject):
         浮层隐藏只允许由三种事件触发：
         1. 玩家点击卡面（全局点击检测，立即）；
         2. 离开 InProgress；
-        3. 连续 3 秒没有任何候选回包（_tick 兜底）。
+        3. 连续 1.5 秒没有任何候选回包（_tick 兜底）。
         OCR 的单帧/两帧漏读不再能造成 hide/show 闪烁。
         """
         if not self.st.candidates or self.st.pending_pick:
@@ -1215,9 +1290,10 @@ class GameSession(QObject):
             self.st.pending_pick = []
             self._pending_until = 0.0
             self._emit()
-        # 不再根据单帧/短时空读隐藏海克斯浮层；只有连续 0.9 秒没有任何候选回包
+        # 不再根据单帧/短时空读隐藏海克斯浮层；只有连续 1.5 秒没有任何候选回包
         # 才确认本轮已经选完。玩家点卡时 mark_picked_external 会更早收起。
-        if self.st.candidates and time.time() - getattr(self, "_last_candidate_seen", now) > 0.9:
+        # 1.0.105 的 0.9 秒在 OCR 排队/动画期间太激进，会把“暂时没读出来”误判成已选完。
+        if self.st.candidates and time.time() - getattr(self, "_last_candidate_seen", now) > 1.5:
             self.st.pending_pick = []
             self._pending_until = 0.0
             self.st.candidates = []
@@ -1227,13 +1303,16 @@ class GameSession(QObject):
             self._candidate_pos = {}
             self._empty_hits = 0
             self._empty_since = 0.0
+            self.log.emit("warn", "1.5 秒没有新的海克斯候选，按本轮已选完处理")
             self._emit(force=True)
         perf = self.s.perf()
         interval = perf["ocr_interval_ms"] / 1000.0
-        # 海克斯卡只出现几秒，balanced/quality 档位下用 100ms 轮询；
-        # 只截小区域且画面不变时不会真跑 OCR，代价很低，但出现能快约 40~50ms。
-        if getattr(self.st, "phase", "") in ("InProgress", "Reconnect") and perf.get("tier") in ("balanced", "quality"):
-            interval = min(interval, 0.10)
+        # 海克斯卡只出现几秒，balanced/high 档位下：
+        #   - 还没看到候选时 70ms 轮询，尽量抢到“卡刚出现”的第一帧；
+        #   - 候选已显示后 120ms 足够（点击由全局点击检测处理），降低占用。
+        # 低配/自定义档位尊重用户设置，不强行加速。
+        if getattr(self.st, "phase", "") in ("InProgress", "Reconnect") and perf.get("tier") in ("balanced", "high"):
+            interval = min(interval, 0.12 if self.st.candidates else 0.07)
         if now - self._last_screen >= interval:
             self._last_screen = now
             try:

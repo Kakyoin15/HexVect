@@ -31,7 +31,7 @@ def normalize_text(s: str) -> str:
         return ""
     s = unicodedata.normalize("NFKC", s)
     s = s.replace("·", ".").replace("•", ".").replace("。", ".").replace("，", ",")
-    s = s.replace("％", "%").replace("：", ":：".replace("：", ":"))
+    s = s.replace("％", "%").replace("：", ":")
     s = _SPACE_BETWEEN_CJK.sub("", s)
     s = _MULTI_SPACE.sub(" ", s)
     return s.strip()
@@ -92,6 +92,13 @@ class OcrResult:
     tag: str = ""
     img_w: int = 0
     img_h: int = 0
+    # 从提交到真正开始识别的等待时间。海克斯卡出现时若前面排着商店大图，
+    # 这段等待可能有 100ms 以上；把它计入总延迟，日志里才看得出真实瓶颈。
+    queue_ms: float = 0.0
+
+    @property
+    def total_ms(self) -> float:
+        return float(self.elapsed_ms + self.queue_ms)
 
     @property
     def text(self) -> str:
@@ -149,15 +156,25 @@ class WinRtBackend:
                 loop.close()
         out: List[Line] = []
         for line in res.lines:
-            rect = line.words[0].bounding_rect if line.words else None
+            # WinRT 的中文行会被拆成多个 word，旧实现只取 words[0] 的矩形，
+            # 导致整行宽度/中心都偏到第一个字上：
+            #   - 多卡列位判断把 6 字名字当成“1 个字宽”；
+            #   - 描述行和标题行的宽度无法区分。
+            # 这里取所有 word 矩形的并集，得到真正的整行包围盒。
+            rects = [w.bounding_rect for w in line.words] if line.words else []
+            if rects:
+                x0 = int(min(r.x for r in rects))
+                y0 = int(min(r.y for r in rects))
+                x1 = int(max(r.x + r.width for r in rects))
+                y1 = int(max(r.y + r.height for r in rects))
+                x, y, w, h = x0, y0, max(1, x1 - x0), max(1, y1 - y0)
+            else:
+                x = y = w = h = 0
             out.append(
                 Line(
                     text=normalize_text(line.text),
                     conf=0.95,
-                    x=int(rect.x) if rect else 0,
-                    y=int(rect.y) if rect else 0,
-                    w=int(rect.width) if rect else 0,
-                    h=int(rect.height) if rect else 0,
+                    x=x, y=y, w=w, h=h,
                 )
             )
         return out
@@ -320,11 +337,33 @@ class FrameGate:
 
 
 class OcrWorker:
-    """独立线程 OCR：外部 put 帧，回调拿结果，永不阻塞 UI。"""
+    """独立线程 OCR：外部 put 帧，回调拿结果，永不阻塞 UI。
 
-    def __init__(self, engine: OcrEngine, on_result: Callable[[OcrResult], None]) -> None:
+    队列按区域优先级取帧：海克斯卡是短窗口操作，必须排在商店大图前面；
+    旧实现用 dict.popitem()（后进先出），同一轮询里先提交海克斯、后提交商店，
+    结果商店先跑（实测 170ms+），卡出现时浮层要被压后一整帧。
+    """
+
+    # 数字越小越先处理
+    _TAG_PRIORITY = {
+        "augments": 0,
+        "champ_offer": 2,
+        "champ_offer_0": 2,
+        "champ_offer_1": 2,
+        "champ_offer_2": 2,
+        "champ_cards": 3,
+        "shop": 9,
+    }
+
+    def __init__(
+        self,
+        engine: OcrEngine,
+        on_result: Callable[[OcrResult], None],
+        max_pending: float = 0.60,
+    ) -> None:
         self.engine = engine
         self.on_result = on_result
+        self.max_pending = max(0.15, float(max_pending))
         self._q: Dict[str, tuple] = {}
         self._lock = threading.Lock()
         self._stop = threading.Event()
@@ -332,10 +371,14 @@ class OcrWorker:
         self._thread.start()
         self.busy = False
 
+    @staticmethod
+    def tag_priority(tag: str) -> int:
+        return OcrWorker._TAG_PRIORITY.get(tag or "_", 5)
+
     def put(self, frame: np.ndarray, tag: str = "") -> None:
         # 每个区域各留一帧：海克斯和商店同帧提交时不会互相覆盖
         with self._lock:
-            self._q[tag or "_"] = (frame, time.time())
+            self._q[tag or "_"] = (frame, time.monotonic())
 
     def stop(self) -> None:
         self._stop.set()
@@ -344,16 +387,25 @@ class OcrWorker:
         while not self._stop.is_set():
             frame = None
             tag = ""
+            waited = 0.0
             with self._lock:
                 if self._q:
-                    tag, (frame, _ts) = self._q.popitem()
+                    # 先按优先级挑出来，再取该 tag 的帧
+                    tag = min(self._q, key=lambda t: (self.tag_priority(t), -self._q[t][1]))
+                    frame, ts = self._q.pop(tag)
+                    waited = time.monotonic() - ts
             if frame is None:
                 time.sleep(0.02)
+                continue
+            # 排队超过 0.6 秒的帧已经过期：再识别只会把旧画面推给 UI，
+            # 卡面/商店可能早就变了。直接丢弃，等下一帧。
+            if waited > self.max_pending:
                 continue
             self.busy = True
             try:
                 res = self.engine.recognize(frame)
                 res.tag = tag
+                res.queue_ms = waited * 1000.0
                 self.on_result(res)
             except Exception:  # noqa: BLE001
                 pass

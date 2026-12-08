@@ -59,9 +59,11 @@ def check_shop_text_detection() -> None:
     obj = types.SimpleNamespace(
         st=St(), _shop_seen=0, _emit=lambda *a: None,
         _augment_names=[], _name_to_id={}, _last_candidate_seen=0, _empty_hits=0,
+        _augment_raw_frame=None,
         _update_candidates=lambda f: None, _note_empty_augment=lambda: None,
         _regions=dict(DEFAULT_REGIONS), _augment_positions={},
     )
+    obj._augment_read = types.MethodType(GameSession._augment_read, obj)
     obj._augment_candidates = types.MethodType(GameSession._augment_candidates, obj)
 
     def feed(tag: str, text: str) -> bool:
@@ -99,9 +101,10 @@ def check_shop_screen_regions() -> None:
     assert GameSession._screen_regions(obj, "InProgress") == ["augments"]
     St.candidates = []
     assert "shop" in GameSession._screen_regions(obj, "InProgress")
-    # 商店已经打开时不要再去 OCR 海克斯卡区域，否则装备名会被误认成海克斯
+    # 商店已经打开时也要低频探测海克斯卡：旧逻辑完全不扫，卡出现时会整轮漏识别。
+    # 误判由 _on_ocr 的“必须三张卡名逐字命中”强门槛兜住。
     St.shop_open = True
-    assert GameSession._screen_regions(obj, "InProgress") == ["shop"]
+    assert GameSession._screen_regions(obj, "InProgress") == ["augments", "shop"]
     assert GameSession._screen_regions(obj, "EndOfGame") == []
 
 
@@ -124,13 +127,20 @@ def check_augment_does_not_flash() -> None:
         GameSession._note_empty_augment(obj)
     assert obj.st.candidates == [1, 2, 3], "empty OCR frames must not hide the overlay"
 
-    # 只有 3 秒完全没有候选回包时，_tick 才允许确认本轮结束。
-    obj._last_candidate_seen = time.time() - 3.2
+    # 1.2 秒的暂时漏读也不能结束本轮（1.0.105 是 0.9 秒，动画/排队时容易误判）。
+    obj._last_candidate_seen = time.time() - 1.2
     obj._last_lcu = time.time()
     obj._last_screen = time.time()
-    obj.s = types.SimpleNamespace(perf=lambda: {"ocr_interval_ms": 1000})
+    obj.s = types.SimpleNamespace(perf=lambda: {"ocr_interval_ms": 1000, "tier": "balanced"})
     obj._poll_lcu = lambda: None
     obj._poll_screen = lambda: None
+    GameSession._tick(obj)
+    assert obj.st.candidates == [1, 2, 3], "1.2s must not end the round"
+
+    # 只有超过 1.5 秒完全没有候选回包时，_tick 才允许确认本轮结束。
+    obj._last_candidate_seen = time.time() - 1.6
+    obj._last_lcu = time.time()
+    obj._last_screen = time.time()
     GameSession._tick(obj)
     assert obj.st.candidates == [], "candidate TTL did not confirm selection"
 
@@ -159,10 +169,12 @@ def check_candidate_order_and_pick() -> None:
         _name_to_id={n: i + 1 for i, n in enumerate(names)},
         _aug_hide_until=0.0, _last_candidate_seen=0.0,
         _empty_hits=0, _empty_since=0.0, _candidate_pos={}, _augment_positions={},
+        _augment_raw_frame=None,
         _emit=lambda *a, **k: None, found=[],
         _update_candidates=lambda found, immediate=False: setattr(obj, "found", list(found)),
         _note_empty_augment=lambda: None,
     )
+    obj._augment_read = types.MethodType(GameSession._augment_read, obj)
     obj._augment_candidates = types.MethodType(GameSession._augment_candidates, obj)
     # 故意打乱行序：右、左、中
     res = OcrResult(
@@ -338,6 +350,139 @@ def check_augment_ignores_description_row() -> None:
     assert found == [1, 2, 3], found
 
 
+def check_augment_wide_line_filter() -> None:
+    """描述行整行很宽，不能因为包含一个海克斯名就混进候选。"""
+    from app.services.screen import DEFAULT_REGIONS
+
+    names = ["海克斯甲", "海克斯乙", "海克斯丙", "不动如山"]
+    obj = types.SimpleNamespace(
+        _regions=dict(DEFAULT_REGIONS),
+        _augment_names=names,
+        _name_to_id={n: i + 1 for i, n in enumerate(names)},
+        _augment_positions={}, _augment_confident=False,
+    )
+    obj._augment_candidates = types.MethodType(GameSession._augment_candidates, obj)
+    reg = DEFAULT_REGIONS["augments"]
+    W, H = 1000, 400
+
+    def line(text, nx, ny, width):
+        cx = (nx - reg.x) / reg.w * W
+        cy = (ny - reg.y) / reg.h * H
+        return Line(text, conf=0.96, x=int(cx - width / 2), y=int(cy - 8), w=width, h=16)
+
+    res = OcrResult(
+        lines=[
+            line("海克斯甲", 0.28, 0.36, 40),
+            line("海克斯乙", 0.50, 0.36, 40),
+            line("海克斯丙", 0.72, 0.36, 40),
+            # 与标题同一排、但横跨半张卡的描述行（w/img_w=0.4），必须被宽度过滤。
+            # 位置故意放在两张标题之间：如果没被过滤，会变成第 4 个候选。
+            line("不动如山", 0.60, 0.36, 400),
+        ],
+        tag="augments", img_w=W, img_h=H,
+    )
+    found = obj._augment_candidates(res)
+    assert found == [1, 2, 3], f"wide description leaked into candidates: {found}"
+
+
+def check_augment_two_cards_publish() -> None:
+    """只读到 2 张时也要发布，避免整块浮层不出现；缺的卡位由 UI 提示未识别。"""
+    from app.services.screen import DEFAULT_REGIONS
+
+    names = ["海克斯甲", "海克斯乙", "海克斯丙"]
+    obj = types.SimpleNamespace(
+        _regions=dict(DEFAULT_REGIONS),
+        _augment_names=names,
+        _name_to_id={n: i + 1 for i, n in enumerate(names)},
+        _augment_positions={}, _augment_confident=False,
+    )
+    obj._augment_candidates = types.MethodType(GameSession._augment_candidates, obj)
+    reg = DEFAULT_REGIONS["augments"]
+    W, H = 1000, 400
+
+    def line(text, nx, ny):
+        cx = (nx - reg.x) / reg.w * W
+        cy = (ny - reg.y) / reg.h * H
+        return Line(text, conf=0.96, x=int(cx - 20), y=int(cy - 8), w=40, h=16)
+
+    res = OcrResult(
+        lines=[line("海克斯甲", 0.28, 0.36), line("海克斯乙", 0.50, 0.36)],
+        tag="augments", img_w=W, img_h=H,
+    )
+    found = obj._augment_candidates(res)
+    assert found == [1, 2], f"two-card row should publish: {found}"
+
+
+def check_ocr_tag_priority() -> None:
+    """海克斯卡必须排在商店大图前面，否则卡出现时会被商店 OCR 压后。"""
+    from app.services.ocr import OcrWorker
+
+    assert OcrWorker.tag_priority("augments") < OcrWorker.tag_priority("champ_offer")
+    assert OcrWorker.tag_priority("augments") < OcrWorker.tag_priority("shop")
+    q = {"shop": (None, 100.0), "augments": (None, 99.0)}
+    picked = min(q, key=lambda t: (OcrWorker.tag_priority(t), -q[t][1]))
+    assert picked == "augments", picked
+
+
+def check_shop_open_requires_confident_augments() -> None:
+    """商店开着时允许探测海克斯，但只有三张卡名逐字命中才能发布。"""
+    from app.services.screen import DEFAULT_REGIONS
+
+    names = ["海克斯甲", "海克斯乙", "海克斯丙"]
+
+    class St:
+        candidates: list = []
+        pending_pick: list = []
+        picked: list = []
+        shop_open = True
+        augment_visible = True
+        stage = 1
+        ocr_text = ""
+        ocr_ms = 0.0
+        ocr_backend = ""
+        ocr_seen = 0.0
+
+    obj = types.SimpleNamespace(
+        st=St(), _regions=dict(DEFAULT_REGIONS), _augment_names=names,
+        _name_to_id={n: i + 1 for i, n in enumerate(names)},
+        _augment_positions={}, _augment_confident=False,
+        _augment_raw_frame=None, _aug_hide_until=0.0,
+        _last_candidate_seen=0.0, _empty_hits=0, _empty_since=0.0,
+        _candidate_pos={},
+        log=types.SimpleNamespace(emit=lambda *a: None),
+        ds=types.SimpleNamespace(aug=lambda aid: {"name": names[int(aid) - 1]}),
+    )
+    obj._augment_read = types.MethodType(GameSession._augment_read, obj)
+    obj._on_ocr = types.MethodType(GameSession._on_ocr, obj)
+    obj._update_candidates = lambda found, immediate=False: setattr(obj.st, "candidates", list(found))
+    obj._note_empty_augment = lambda: None
+    reg = DEFAULT_REGIONS["augments"]
+    W, H = 1000, 400
+
+    def line(text, nx, ny):
+        cx = (nx - reg.x) / reg.w * W
+        cy = (ny - reg.y) / reg.h * H
+        return Line(text, conf=0.96, x=int(cx - 20), y=int(cy - 8), w=40, h=16)
+
+    # 商店开着时只读到 2 张：不能发布，否则装备名/卡面描述可能被当成海克斯
+    GameSession._on_ocr(obj, OcrResult(
+        lines=[line("海克斯甲", 0.28, 0.36), line("海克斯乙", 0.50, 0.36)],
+        tag="augments", img_w=W, img_h=H,
+    ))
+    assert obj.st.candidates == [], "shop-open weak match must not publish"
+
+    # 三张逐字命中：允许发布（卡出现、商店还开着也不能整轮漏掉）
+    GameSession._on_ocr(obj, OcrResult(
+        lines=[
+            line("海克斯甲", 0.28, 0.36),
+            line("海克斯乙", 0.50, 0.36),
+            line("海克斯丙", 0.72, 0.36),
+        ],
+        tag="augments", img_w=W, img_h=H,
+    ))
+    assert obj.st.candidates == [1, 2, 3], obj.st.candidates
+
+
 def check_shop_drag_expires() -> None:
     """拖动时若丢失 release，不能让 _drag 永久残留并挡住之后所有商店显示。"""
     from app.ui.overlay.shop import ShopOverlay
@@ -501,6 +646,10 @@ def main() -> int:
     check_honor_retry_and_game_id()
     check_honor_without_vote_pool()
     check_augment_ignores_description_row()
+    check_augment_wide_line_filter()
+    check_augment_two_cards_publish()
+    check_ocr_tag_priority()
+    check_shop_open_requires_confident_augments()
     check_shop_drag_expires()
     check_shop_block_does_not_stick()
     check_pending_pick_expires()
