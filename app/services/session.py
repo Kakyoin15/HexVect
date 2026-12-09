@@ -198,6 +198,7 @@ class GameSession(QObject):
         self._augment_raw_frame = None
         self._augment_raw_ts = 0.0
         self._champ_frames: Dict[str, np.ndarray] = {}
+        self._champ_threshold: Dict[str, float] = {}
         self._offer_slots: Dict[str, List[int]] = {}
         self._offer_empty: Dict[str, int] = {}
         self._offer_pending: List[int] = []
@@ -887,9 +888,11 @@ class GameSession(QObject):
                 self._augment_raw_frame = frame
                 self._augment_raw_ts = now
             elif key.startswith("champ_offer"):
-                # 选人卡名用二值化+2x，原图/普通亮度拉伸会漏读大卡标题。
+                # 选人卡名用二值化+2x。不同卡面/稀有度的最佳阈值不同（实测
+                # 铁铠冥魂 170、无畏战车 180、幻翎 160），按槽位记住上次成功的阈值，
+                # 后续帧直接用它，避免每帧都跑整条阈值链。
                 self._champ_frames[key] = frame
-                frame = prepare_champ_frame(frame)
+                frame = prepare_champ_frame(frame, self._champ_threshold.get(key, 160.0))
             self.ocr_worker.put(frame, key)
 
     def _publish_offer_slots(self) -> None:
@@ -1138,17 +1141,25 @@ class GameSession(QObject):
                 if cid and cid not in found:
                     found.append(cid)
             if not found:
-                # 主阈值（160）漏读时，用 180 对同一张卡重试一次。
-                # 金色/高光名字在 160 下可能只剩偏旁，180 反而完整。
+                # 主阈值漏读时依次换阈值重试；不同卡面/稀有度的最佳阈值不同。
+                # 记住命中的阈值，下一帧直接用它，避免每帧跑整条链。
                 raw = self._champ_frames.get(res.tag)
                 if raw is not None:
-                    alt = self.ocr.recognize(prepare_champ_frame(raw, 180.0))
-                    for line in alt.lines:
-                        key = line.text.strip().replace(" ", "")
-                        if 2 <= len(key) <= 12:
-                            cid = self._match_champ_text(key)
-                            if cid and cid not in found:
-                                found.append(cid)
+                    tried = {float(self._champ_threshold.get(res.tag, 160.0)), 180.0}
+                    for thr in (180.0, 170.0, 190.0, 200.0, 140.0):
+                        if thr in tried:
+                            continue
+                        tried.add(thr)
+                        alt = self.ocr.recognize(prepare_champ_frame(raw, thr))
+                        for line in alt.lines:
+                            key = line.text.strip().replace(" ", "")
+                            if 2 <= len(key) <= 12:
+                                cid = self._match_champ_text(key)
+                                if cid and cid not in found:
+                                    found.append(cid)
+                        if found:
+                            self._champ_threshold[res.tag] = thr
+                            break
             self._offer_slots[slot] = found
             self._offer_empty[slot] = 0
             self._publish_offer_slots()

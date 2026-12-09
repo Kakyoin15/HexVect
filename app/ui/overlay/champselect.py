@@ -179,10 +179,24 @@ class ChampSelectOverlay(OverlayWindow):
                     seen_ids.add(cid)
                     bench.append(c)
         else:
-            # 未选英雄时以卡面 OCR 的三张大卡为准（现在按左/中/右槽位 + 双阈值识别）；
-            # 客户端 bench/pickable 可能是备战席/重随池，包含卡面没有的英雄，
-            # 只在 OCR 完全没读到任何一张时兜底。
-            bench = offer_bench if offer_bench else client_bench
+            # 未选英雄：卡面 OCR 优先；OCR 只读到 1 张时，用客户端候选补齐到
+            # 至少 2 张（ARAM 每轮至少 2 张卡）。客户端候选只接受 2~3 个，
+            # 超过 3 个通常是备战席/重随池，不拿来补，避免出现卡面没有的英雄。
+            bench = []
+            seen_ids = set()
+            for c in offer_bench:
+                cid = int(c.get("id") or 0)
+                if cid and cid not in seen_ids:
+                    seen_ids.add(cid)
+                    bench.append(c)
+            if len(bench) == 1 and 2 <= len(client_bench) <= 3:
+                for c in client_bench:
+                    cid = int(c.get("id") or 0)
+                    if cid and cid not in seen_ids and len(bench) < 3:
+                        seen_ids.add(cid)
+                        bench.append(c)
+            elif not bench:
+                bench = list(client_bench)[:4]
         if not bench and my and getattr(self, "_last_bench", None):
             # 鼠标经过卡面/OCR 单帧空读：短暂沿用上一组候选，避免推荐框闪一下消失
             if time.monotonic() - getattr(self, "_last_bench_ts", 0.0) < 1.2:
