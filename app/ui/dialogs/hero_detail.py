@@ -51,14 +51,22 @@ class HeroDetailDialog(QDialog):
         body.setSpacing(14)
         left = QVBoxLayout()
         left.setSpacing(12)
-        left.addWidget(self._balance_card())
-        left.addWidget(self._augment_panel(), 1)
+        balance = self._balance_card()
+        self._balance_panel = balance
+        left.addWidget(balance)
+        aug = self._augment_panel()
+        self._augment_panel = aug
+        left.addWidget(aug, 1)
         body.addLayout(left, 5)
 
         right = QVBoxLayout()
         right.setSpacing(12)
-        right.addWidget(self._builds_panel())
-        right.addWidget(self._pairs_panel())
+        builds = self._builds_panel()
+        self._builds_panel = builds
+        right.addWidget(builds)
+        pairs = self._pairs_panel()
+        self._pairs_panel = pairs
+        right.addWidget(pairs)
         right.addStretch(1)
         body.addLayout(right, 4)
         card.box.addLayout(body, 1)
@@ -116,6 +124,9 @@ class HeroDetailDialog(QDialog):
 
     def _balance_card(self) -> Panel:
         p = Panel(padding=14, radius=13, spacing=6, fill=T().bg1)
+        # 不同英雄的平衡说明行数不同；固定高度，避免切换英雄时把下面的
+        # 海克斯面板整体推上推下（用户看到的“框在自适应跳动”）。
+        p.setFixedHeight(108)
         head = QHBoxLayout()
         head.addWidget(Label("海克斯大乱斗调整", 12, 600, T().text))
         head.addStretch(1)
@@ -206,6 +217,8 @@ class HeroDetailDialog(QDialog):
 
     def _pairs_panel(self) -> Panel:
         p = Panel(padding=14, radius=13, spacing=6, fill=T().bg1)
+        # 组合数量/文字长度随英雄变化；固定高度避免右侧两块面板上下跳。
+        p.setFixedHeight(300)
         head = QHBoxLayout()
         head.addWidget(Label("高胜率组合", 13, 600, T().text))
         head.addStretch(1)
@@ -222,6 +235,8 @@ class HeroDetailDialog(QDialog):
         from ..widgets import ItemIcon
 
         p = Panel(padding=14, radius=13, spacing=8, fill=T().bg1)
+        # 核心装/技能/出门装的行数随英雄变化；固定高度，防止整块面板跳动。
+        p.setFixedHeight(280)
         head = QHBoxLayout()
         head.addWidget(Label("核心出装 · 召唤师技能", 12, 600, T().text))
         head.addStretch(1)
@@ -384,23 +399,14 @@ class HeroDetailDialog(QDialog):
             label = key if key == "全阶段" else f"阶段{key}"
             chip.set_style(label, T().accent if on else T().text2, T().accent_soft if on else T().bg3)
         self._all_rows = rows[:80]
-        self._row_gen = getattr(self, "_row_gen", 0) + 1
-        self._row_i = 0
-        self._restore_scroll = old_pos
-        self._add_rows_chunk(self._row_gen)
-
-    def _add_rows_chunk(self, gen: int) -> None:
-        if gen != getattr(self, "_row_gen", 0):
-            return
-        end = min(self._row_i + 12, len(getattr(self, "_all_rows", [])))
-        for i in range(self._row_i, end):
-            self.rows_lay.addWidget(self._row(i + 1, self._all_rows[i]))
-        self._row_i = end
-        if end < len(self._all_rows):
-            QTimer.singleShot(0, lambda: self._add_rows_chunk(gen))
-        elif hasattr(self, "scroll"):
-            pos = getattr(self, "_restore_scroll", 0)
+        clear_layout(self.rows_lay)
+        # 一次性建完。旧实现每 12 行分帧加载，滚动条和列表高度会一段段长出来，
+        # 看起来就是“框在自适应跳动”；80 行一次构建的成本可以接受。
+        for i, r in enumerate(self._all_rows):
+            self.rows_lay.addWidget(self._row(i + 1, r))
+        if hasattr(self, "scroll"):
             bar = self.scroll.verticalScrollBar()
+            pos = old_pos
             QTimer.singleShot(0, lambda: bar.setValue(min(pos, bar.maximum())))
 
     def _row(self, rank: int, r: Dict[str, Any]) -> QWidget:

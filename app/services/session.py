@@ -53,6 +53,7 @@ class SessionState:
     summoner_level: int = 0
     region: str = "国服"
     champion_id: int = 0
+    pick_locked: bool = False
     bench: List[int] = field(default_factory=list)
     my_team: List[Dict[str, Any]] = field(default_factory=list)
     their_team: List[int] = field(default_factory=list)
@@ -80,7 +81,8 @@ class SessionState:
     def dict(self) -> Dict[str, Any]:
         return {
             "phase": self.phase, "connected": self.connected, "summoner": self.summoner,
-            "champion_id": self.champion_id, "bench": self.bench, "my_team": self.my_team,
+            "champion_id": self.champion_id, "pick_locked": self.pick_locked,
+            "bench": self.bench, "my_team": self.my_team,
             "their_team": self.their_team, "party": self.party, "timer": self.timer,
             "game_rect": self.game_rect, "fullscreen": self.fullscreen, "stage": self.stage,
             "candidates": self.candidates, "picked": self.picked, "pending_pick": self.pending_pick,
@@ -186,6 +188,7 @@ class GameSession(QObject):
         self._offer_pending: List[int] = []
         self._offer_stable_hits = 0
         self._last_champ_probe = 0.0
+        self._last_pickable: tuple = ()
         self._summoner_names: Dict[int, str] = {}
         self._stable_key: tuple = ()
         self._stable_hits = 0
@@ -403,12 +406,34 @@ class GameSession(QObject):
             if sess:
                 parsed = lcu.parse_champ_select(sess)
                 self._fill_champ_select_identity(parsed)
+                # ARAM 未选英雄前 benchChampions 有时为空，卡面 OCR 也可能漏读；
+                # /pickable-champion-ids 会返回当前卡面上的 2~4 个可选英雄。
+                # 即使客户端把某张卡当成“当前英雄”（悬停/默认），也把其余可选英雄
+                # 并进 bench，保证三张卡的强度都能看到。
+                try:
+                    pickable = self.client.pickable_champion_ids()
+                except Exception:  # noqa: BLE001
+                    pickable = []
+                if 0 < len(pickable) <= 6:
+                    if not int(parsed.get("my_champion") or 0):
+                        parsed["bench"] = list(pickable)
+                    else:
+                        merged = list(parsed["bench"])
+                        for cid in pickable:
+                            if cid not in merged:
+                                merged.append(int(cid))
+                        parsed["bench"] = merged
+                    key = tuple(pickable)
+                    if key != getattr(self, "_last_pickable", ()):
+                        self._last_pickable = key
+                        self.log.emit("info", f"可选英雄 {len(pickable)} 个（客户端接口）")
                 sid = parsed.get("session_id") or ""
                 if sid and sid != getattr(self, "_cs_session", ""):
                     # 新的一轮选人：清掉上一把的英雄/候选，避免卡牌翻转期还显示旧推荐
                     self._cs_session = sid
                     self._offer_slots = {}
                     self.st.champion_id = 0
+                    self.st.pick_locked = False
                     self.st.bench = []
                     self.st.offer_ids = []
                     self.st.my_team = []
@@ -417,6 +442,7 @@ class GameSession(QObject):
                     self.st.picked = []
                 old_champ = int(self.st.champion_id or 0)
                 self.st.champion_id = parsed["my_champion"]
+                self.st.pick_locked = bool(parsed.get("pick_locked"))
                 if int(parsed["my_champion"] or 0) != old_champ:
                     self._offer_slots = {}
                     self._offer_empty = {}
@@ -430,10 +456,12 @@ class GameSession(QObject):
             self.st.bench = []
             self.st.offer_ids = []
             self.st.timer = 0
+            self.st.pick_locked = False
         elif phase in ("EndOfGame", "PreEndOfGame", "WaitingForStats"):
             self.st.bench = []
             self.st.offer_ids = []
             self.st.timer = 0
+            self.st.pick_locked = False
             self._capture_game()
             self._maybe_honor()
 
@@ -887,30 +915,53 @@ class GameSession(QObject):
             raw = compact(line.text)
             if not (2 <= len(raw) <= 12):
                 continue
+            # 卡名下方常带稀有度标签（棱彩/黄金/白银），WinRT 偶尔会把两行并成
+            # 一行，例如「死之舞黄金」。直接拿整串匹配会让长度比掉到 0.72 以下，
+            # 整张卡就被判成“未识别”。这里同时尝试带/不带稀有度后缀的形式，
+            # 只有能匹配到真实海克斯名的形式才会被采纳。
+            forms = [raw]
+            for word in ("棱彩", "黄金", "白银"):
+                if raw.endswith(word) and len(raw) - len(word) >= 2:
+                    forms.append(raw[: -len(word)])
+                if raw.startswith(word) and len(raw) - len(word) >= 2:
+                    forms.append(raw[len(word):])
+            if not any(2 <= len(f) <= 12 for f in forms):
+                continue
             # 标题行的整行包围盒只占区域宽度的 2%~12%；描述行通常 >25%。
             # WinRT 以前只给 words[0] 的矩形，宽度过滤无法生效；ocr.py 已改成整行并集。
             rel_w = (line.w / res.img_w) if res.img_w else 0.0
             if rel_w and not (0.012 <= rel_w <= 0.20):
                 continue
-            # 4 字以上的名字允许 OCR 错 1 个字（候选只看最上面标题行，误报风险可控）；
-            # 2~3 字的名字错一个字就可能撞上另一个海克斯，必须全等。
-            min_score = 0.74 if len(raw) >= 4 else 0.82
-            exact = getattr(self, "_compact_name", {}).get(raw)
-            if exact:
-                name, score = exact, 1.0
-            else:
-                name, score = OcrEngine.best_match(raw, self._augment_names, threshold=min_score)
-            if not name:
+            best_name = ""
+            best_score = 0.0
+            best_ratio = 0.0
+            for form in forms:
+                # 4 字以上的名字允许 OCR 错 1 个字（候选只看最上面标题行，误报风险可控）；
+                # 2~3 字的名字错一个字就可能撞上另一个海克斯，必须全等。
+                min_score = 0.74 if len(form) >= 4 else 0.82
+                exact = getattr(self, "_compact_name", {}).get(form)
+                if exact:
+                    candidate, score = exact, 1.0
+                else:
+                    candidate, score = OcrEngine.best_match(
+                        form, self._augment_names, threshold=min_score
+                    )
+                if not candidate:
+                    continue
+                canonical = compact(candidate)
+                if not canonical:
+                    continue
+                if len(form) <= 3 and form != canonical:
+                    continue
+                ratio = min(len(form), len(canonical)) / max(len(form), len(canonical))
+                # 标题和名字长度应接近；长描述里包含一个名字时（ratio 很小）直接丢掉。
+                if ratio < 0.72 or score < min_score or score * line.conf < 0.50:
+                    continue
+                if score > best_score or (score == best_score and ratio > best_ratio):
+                    best_name, best_score, best_ratio = candidate, score, ratio
+            if not best_name:
                 continue
-            canonical = compact(name)
-            if not canonical:
-                continue
-            if len(raw) <= 3 and raw != canonical:
-                continue
-            ratio = min(len(raw), len(canonical)) / max(len(raw), len(canonical))
-            # 标题和名字长度应接近；长描述里包含一个名字时（ratio 很小）直接丢掉。
-            if ratio < 0.72 or score < min_score or score * line.conf < 0.50:
-                continue
+            name, score = best_name, best_score
             aid = self._name_to_id.get(name)
             if aid is None:
                 continue

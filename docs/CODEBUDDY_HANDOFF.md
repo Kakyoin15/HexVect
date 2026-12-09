@@ -1,13 +1,13 @@
 # Codebuddy 接手说明
 
-最后更新：2026-12-08 · 当前版本：**1.1.1**
+最后更新：2026-12-09 · 当前版本：**1.1.2**
 
 ## 0. 最重要的事
 
 - **项目根目录是 `E:\HaiDouAssistant`**，不是 WorkBuddy 的 space 目录
   （`C:\Users\86130\WorkBuddy\spaces\2026_12_01_14-29-25` 只是会话工作区，不是源码）。
-- 版本号在 `app/core/paths.py` 的 `VERSION`，当前为 `1.1.1`。
-- 项目已建立 git：基线提交 `6bf8e02`，回退标签 `v1.0.105`、`v1.1.0`。改代码前先确认 `git status` 干净；出问题用 `git diff` / `git checkout v1.0.105` 回退。
+- 版本号在 `app/core/paths.py` 的 `VERSION`，当前为 `1.1.2`。
+- 项目已建立 git：基线提交 `6bf8e02`，回退标签 `v1.0.105`、`v1.1.0`、`v1.1.1`。改代码前先确认 `git status` 干净；出问题用 `git diff` / `git checkout v1.0.105` 回退。
 - **不要删除**：
   - `%APPDATA%\HexVect\`：用户设置、战绩、日志、截图。
   - `release/`、`dist/`：给用户的分发包。
@@ -85,6 +85,26 @@ python app/tools/build_dataset.py
   - 重识别 0.4s，balanced/quality 下 InGame 轮询约 100ms。
 - 用一张 2560×1440 的真实三选一截图测试，3 张名字全部识别正确。
 - 回归新增“描述行不能生成候选”断言。
+
+### 1.1.2（已完成）
+
+- 海克斯「还有 1 张未识别」：
+  - 本地 `augments.json`（233 条）确认 `死之舞`、`濒死悟道`、`全能龙魂` 均存在，属于 OCR 漏读，不是数据缺条；
+  - WinRT 偶尔把卡名和下方稀有度标签并成一行（如「死之舞黄金」），长度比 3/5 低于 0.72 被过滤；
+  - `_augment_read` 现在对「棱彩/黄金/白银」前缀、后缀各生成一个候选形式，只有能匹配真实海克斯名才采纳。
+- 选人阶段未选英雄无推荐：
+  - 新增 `LcuClient.pickable_champion_ids()`，调用 `/lol-champ-select/v1/pickable-champion-ids`；
+  - ARAM 未选英雄时若返回 ≤6 个英雄，直接写入 `st.bench`，不再依赖 `benchChampions` 或卡面 OCR；
+  - `ChampSelectOverlay` 未选英雄时优先用客户端候选，OCR 只兜底；点击候选卡走 `pick`，不再误走 `bench_swap`；
+  - 思路参考 Aevrilen/veyra-assist 公开早期源码的 `pickableChampionIdArray` 用法，未复制代码。
+- 英雄数据详情跳动：
+  - 平衡卡固定 108、核心出装固定 280、高胜率组合固定 300；
+  - 海克斯列表从每 12 行分帧加载改为一次建完（最多 80 行）；
+  - 三个英雄 × 两个阶段实测面板高度完全一致。
+- 回归新增：卡名+稀有度后缀、`benchChampions` 整数数组、锁定状态。
+- 交付：`release/HexVect_Windows_v1.1.2.zip`（SHA256 `E15E1A82C3979E1C09DCFCC2CD0F748C918092A6B8908DAFB9EBE5267BAA08EE`）；
+  目录版 `release/HexVect_Windows_1.1.2/HexVect/`，开发态 `dist/HexVect/`。
+- 回退点：git 标签 `v1.1.1`、`v1.1.0`、`v1.0.105`；对应目录版和 zip 均保留。
 
 ### 1.1.1（已完成）
 
@@ -185,7 +205,7 @@ E:\HaiDouAssistant
 不解析封包、不改客户端文件、不做反作弊对抗。不要删除用户数据目录
 %APPDATA%\HexVect，也不要直接删除 dist/release/_stale_builds。
 
-当前版本 1.1.1，当前任务是：
+当前版本 1.1.2，当前任务是：
 【在这里写你要它做的事】
 
 工作流程：
@@ -202,7 +222,7 @@ E:\HaiDouAssistant
 
 - [ ] Codebuddy 打开的是 `E:\HaiDouAssistant`。
 - [ ] 已确认 `python build/check_regressions.py` 通过。
-- [ ] 已确认当前版本号 `1.1.1`。
+- [ ] 已确认当前版本号 `1.1.2`。
 - [ ] 已说明哪些目录不能删。
 - [ ] 已提供最近一次问题截图/日志。
 - [ ] 已说明当前任务和验收标准。

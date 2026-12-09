@@ -449,6 +449,52 @@ def check_lite_mode_threshold() -> None:
     assert GameSession._is_lite("low", 32)
 
 
+def check_augment_rarity_suffix() -> None:
+    """卡名和稀有度标签被 OCR 并成一行时，仍要能认出真实海克斯名。"""
+    from app.services.screen import DEFAULT_REGIONS
+
+    names = ["海克斯甲", "海克斯乙", "海克斯丙"]
+    obj = types.SimpleNamespace(
+        _regions=dict(DEFAULT_REGIONS),
+        _augment_names=names,
+        _name_to_id={n: i + 1 for i, n in enumerate(names)},
+        _augment_positions={}, _augment_confident=False,
+    )
+    obj._augment_candidates = types.MethodType(GameSession._augment_candidates, obj)
+    reg = DEFAULT_REGIONS["augments"]
+    W, H = 1000, 400
+
+    def line(text, nx, ny):
+        cx = (nx - reg.x) / reg.w * W
+        cy = (ny - reg.y) / reg.h * H
+        return Line(text, conf=0.96, x=int(cx - 20), y=int(cy - 8), w=40, h=16)
+
+    res = OcrResult(
+        lines=[
+            line("海克斯甲黄金", 0.28, 0.36),
+            line("海克斯乙", 0.50, 0.36),
+            line("海克斯丙棱彩", 0.72, 0.36),
+        ],
+        tag="augments", img_w=W, img_h=H,
+    )
+    found = obj._augment_candidates(res)
+    assert found == [1, 2, 3], found
+
+
+def check_bench_accepts_int_list() -> None:
+    """部分客户端 benchChampions 直接给 championId 数组，不能因此整段解析失败。"""
+    from app.services.lcu import parse_champ_select
+
+    parsed = parse_champ_select({
+        "localPlayerCellId": 0,
+        "myTeam": [{"cellId": 0, "summonerId": 1}],
+        "theirTeam": [],
+        "benchChampions": [163, 27],
+        "actions": [],
+    })
+    assert parsed["bench"] == [163, 27], parsed["bench"]
+
+
 def check_ocr_tag_priority() -> None:
     """海克斯卡必须排在商店大图前面，否则卡出现时会被商店 OCR 压后。"""
     from app.services.ocr import OcrWorker
@@ -642,6 +688,16 @@ def check_current_champion_without_completed_action() -> None:
     })
     assert parsed["my_champion"] == 161
     assert parsed["my_team"][0]["champion"] == 161
+    assert parsed["pick_locked"] is False
+
+    locked = parse_champ_select({
+        "localPlayerCellId": 0,
+        "myTeam": [{"cellId": 0, "summonerId": 1, "championId": 161}],
+        "theirTeam": [],
+        "benchChampions": [],
+        "actions": [[{"type": "pick", "actorCellId": 0, "championId": 161, "completed": True}]],
+    })
+    assert locked["pick_locked"] is True
 
 
 def check_champ_identity_fallback() -> None:
@@ -684,6 +740,8 @@ def main() -> int:
     check_augment_ignores_description_row()
     check_augment_wide_line_filter()
     check_augment_two_cards_publish()
+    check_augment_rarity_suffix()
+    check_bench_accepts_int_list()
     check_augment_slots_ok()
     check_screen_downscale()
     check_lite_mode_threshold()

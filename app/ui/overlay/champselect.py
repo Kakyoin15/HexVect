@@ -139,6 +139,7 @@ class ChampSelectOverlay(OverlayWindow):
         self.phase.set_style("选人中", T().accent, "rgba(37,200,192,0.14)")
         render_key = (
             int(st.get("champion_id") or 0),
+            bool(st.get("pick_locked")),
             tuple(sorted({int(x or 0) for x in (st.get("bench") or [])})),
             tuple(sorted({int(x or 0) for x in (st.get("offer_ids") or [])})),
             tuple((p.get("name"), p.get("wr"), p.get("premade")) for p in (players or [])),
@@ -175,12 +176,17 @@ class ChampSelectOverlay(OverlayWindow):
                     seen_ids.add(cid)
                     bench.append(c)
         else:
-            bench = offer_bench if offer_bench else client_bench
+            # 未选英雄时优先用客户端返回的可选英雄（pickable/bench），
+            # 卡面 OCR 只在客户端没给数据时兜底；旧逻辑优先 OCR，
+            # OCR 只读到 1 张时会把另外两张可选英雄整个丢掉。
+            bench = client_bench if client_bench else offer_bench
         if not bench and my and getattr(self, "_last_bench", None):
             # 鼠标经过卡面/OCR 单帧空读：短暂沿用上一组候选，避免推荐框闪一下消失
             if time.monotonic() - getattr(self, "_last_bench_ts", 0.0) < 1.2:
                 bench = list(self._last_bench)
-        is_bench = bool(bench)
+        # 只有“已锁定”之后候选行才是备战席换人；未锁定时点击候选卡是选英雄/锁定，
+        # 旧逻辑把选人前也当成 bench，点浮层卡会走 bench_swap 而失败。
+        is_bench = bool(bench) and bool(my) and bool(st.get("pick_locked"))
         # 当前英雄不要重复出现在候选行里（客户端偶尔会把已选英雄也留在 bench）
         if my:
             bench = [c for c in bench if int(c.get("id") or 0) != int(my.get("id") or 0)]

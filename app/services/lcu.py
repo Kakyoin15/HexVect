@@ -258,6 +258,26 @@ class LcuClient:
             return int(v.get("championId") or v.get("id") or 0)
         return 0
 
+    def pickable_champion_ids(self) -> List[int]:
+        """当前阶段可选的英雄。
+
+        ARAM 未选英雄前 benchChampions 有时是空数组，但
+        /lol-champ-select/v1/pickable-champion-ids 会返回卡面上的 2~4 个英雄。
+        这是“还没选英雄也能看到候选强度”的关键兜底；普通模式可能返回整个池子，
+        调用方只在小规模（≤6）时采用。
+        """
+        v = self.get("/lol-champ-select/v1/pickable-champion-ids", timeout=0.45)
+        out: List[int] = []
+        if isinstance(v, list):
+            for x in v:
+                try:
+                    cid = int(x.get("championId") or 0) if isinstance(x, dict) else int(x)
+                except Exception:  # noqa: BLE001
+                    cid = 0
+                if cid > 0:
+                    out.append(cid)
+        return out
+
     def my_selection(self) -> Optional[Dict[str, Any]]:
         v = self.get("/lol-champ-select/v1/session/my-selection", timeout=0.45)
         return v if isinstance(v, dict) else None
@@ -502,18 +522,30 @@ def parse_champ_select(session: Dict[str, Any]) -> Dict[str, Any]:
     their_team = session.get("theirTeam") or []
     bench = []
     for b in session.get("benchChampions") or []:
-        bench.append(int(b.get("championId") or 0))
+        if isinstance(b, dict):
+            cid = int(b.get("championId") or 0)
+        else:
+            try:
+                cid = int(b or 0)
+            except Exception:  # noqa: BLE001
+                cid = 0
+        if cid:
+            bench.append(cid)
     actions = session.get("actions") or []
     picks: Dict[int, int] = {}
     banned: List[int] = []
+    pick_locked = False
     for group in actions:
         for act in group:
             if act.get("type") == "ban" and act.get("completed") and act.get("championId"):
                 banned.append(int(act["championId"]))
-            if act.get("type") == "pick" and act.get("championId") and act.get("actorCellId") is not None:
-                # 大乱斗/海克斯大乱斗里，当前英雄经常已经选中但 action 还没 completed；
-                # 只认 completed 会把当前英雄漏掉，浮层只剩备战席。这里按最后一个 pick 记录。
-                picks[int(act["actorCellId"])] = int(act["championId"])
+            if act.get("type") == "pick" and act.get("actorCellId") is not None:
+                if act.get("championId"):
+                    # 大乱斗/海克斯大乱斗里，当前英雄经常已经选中但 action 还没 completed；
+                    # 只认 completed 会把当前英雄漏掉，浮层只剩备战席。这里按最后一个 pick 记录。
+                    picks[int(act["actorCellId"])] = int(act["championId"])
+                if act.get("completed") and act.get("actorCellId") == my_cell:
+                    pick_locked = True
     me = next((p for p in my_team if p.get("cellId") == my_cell), {})
     my_pick = (
         picks.get(my_cell)
@@ -524,6 +556,7 @@ def parse_champ_select(session: Dict[str, Any]) -> Dict[str, Any]:
         "session_id": session.get("gameSessionId") or "",
         "local_cell": my_cell,
         "my_champion": my_pick,
+        "pick_locked": pick_locked,
         "picks": picks,
         "bans": banned,
         "bench": bench,
