@@ -801,18 +801,6 @@ class GameSession(QObject):
                 regions.append("shop")
         return regions
 
-    def _valid_ocr_target(self, hwnd: int, rect) -> bool:
-        """严格确认截图目标就是当前前台的游戏/客户端窗口。
-
-        切屏后目标坐标处可能是浏览器/聊天窗口；只认前台窗口 + 目标点最上层
-        窗口属于同一进程，避免 OCR 读到别的程序里的英雄名。
-        """
-        if not gamewin.foreground_is(hwnd):
-            return False
-        x = rect.left + max(8, rect.width // 2)
-        y = rect.top + max(8, int(rect.height * 0.45))
-        return gamewin.point_belongs_to_window(hwnd, x, y)
-
     def _ocr_target_rect(self, phase: str) -> Optional[Tuple[int, int, int, int]]:
         """OCR 只允许在游戏/选人客户端窗口内进行。
 
@@ -824,19 +812,15 @@ class GameSession(QObject):
         if phase in ("InProgress", "GameStart", "Reconnect"):
             win = gamewin.find_game_window()
             if win:
-                hwnd, rect = win
-                if not self._valid_ocr_target(hwnd, rect):
-                    return None
+                _, rect = win
                 return rect.as_tuple()
             return None
         if phase == "ChampSelect":
-            # 只认 League 客户端渲染窗；不回退到 Riot Client 启动器或游戏窗口，
-            # 启动器新闻/轮换里可能有英雄名，切屏后会误识别。
-            win = gamewin.find_champ_select_window()
+            # 回退 1.1.3 的严格类名/前台校验：部分客户端窗口类名不同，
+            # 或浮层自身/主窗在前台时会找不到目标，导致所有浮层不显示。
+            win = gamewin.find_client_window() or gamewin.find_game_window()
             if win:
-                hwnd, rect = win
-                if not self._valid_ocr_target(hwnd, rect):
-                    return None
+                _, rect = win
                 return rect.as_tuple()
             return None
         return None
@@ -849,16 +833,8 @@ class GameSession(QObject):
         if not regions:
             return
         target = self._ocr_target_rect(phase)
-        focused = bool(target)
-        if self.st.window_focused != focused:
-            self.st.window_focused = focused
-            self.log.emit(
-                "info",
-                "OCR 目标窗口在前台，恢复识别" if focused else "游戏/客户端失焦，暂停 OCR 并隐藏浮层",
-            )
-            self._emit()
         if not target:
-            # 没有确认是前台游戏/客户端窗口，绝不扫描桌面其他区域。
+            # 没有确认是游戏/选人窗口，绝不扫描桌面其他区域。
             return
         if phase in ("InProgress", "GameStart", "Reconnect"):
             self.st.game_rect = target

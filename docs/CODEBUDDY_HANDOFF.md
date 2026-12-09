@@ -1,13 +1,13 @@
 # Codebuddy 接手说明
 
-最后更新：2026-12-09 · 当前版本：**1.1.3**
+最后更新：2026-12-09 · 当前版本：**1.1.4**
 
 ## 0. 最重要的事
 
 - **项目根目录是 `E:\HaiDouAssistant`**，不是 WorkBuddy 的 space 目录
   （`C:\Users\86130\WorkBuddy\spaces\2026_12_01_14-29-25` 只是会话工作区，不是源码）。
-- 版本号在 `app/core/paths.py` 的 `VERSION`，当前为 `1.1.3`。
-- 项目已建立 git：基线提交 `6bf8e02`，回退标签 `v1.0.105`、`v1.1.0`、`v1.1.1`、`v1.1.2`。改代码前先确认 `git status` 干净；出问题用 `git diff` / `git checkout v1.0.105` 回退。
+- 版本号在 `app/core/paths.py` 的 `VERSION`，当前为 `1.1.4`。
+- 项目已建立 git：基线提交 `6bf8e02`，回退标签 `v1.0.105`、`v1.1.0`、`v1.1.1`、`v1.1.2`、`v1.1.3`。改代码前先确认 `git status` 干净；出问题用 `git diff` / `git checkout v1.0.105` 回退。
 - **不要删除**：
   - `%APPDATA%\HexVect\`：用户设置、战绩、日志、截图。
   - `release/`、`dist/`：给用户的分发包。
@@ -85,6 +85,20 @@ python app/tools/build_dataset.py
   - 重识别 0.4s，balanced/quality 下 InGame 轮询约 100ms。
 - 用一张 2560×1440 的真实三选一截图测试，3 张名字全部识别正确。
 - 回归新增“描述行不能生成候选”断言。
+
+### 1.1.4（已完成）
+
+- 回退 1.1.3 的严格窗口/焦点校验：
+  - `find_game_window` 恢复按 `RiotWindowClass` / 标题发现，不再只认单一类名；
+  - 选人恢复 `find_client_window() or find_game_window()`，不再只认 `LeagueClientUxRender`；
+  - 删除 `_valid_ocr_target` 的前台 + `WindowFromPoint` 硬校验；
+  - `plan_overlays` 不再用 `window_focused` 阻断，失焦不隐藏浮层。
+- 原因：部分客户端窗口类名/焦点判断与预期不同，严格校验导致完全找不到目标，所有浮层不显示。
+- 保留 1.1.3：三槽位卡名 OCR、二值化 160 + 180 重试、称号长度比匹配、`pick_locked`、OCR 优先/客户端兜底。
+- 代价：Alt-Tab 后可能重新出现“读到其他窗口”的误识别；后续若要加回保护，必须用不阻断正常浮层的轻量方式（如只校验目标窗口进程名/可见性，不做前台硬阻断）。
+- 交付：`release/HexVect_Windows_v1.1.4.zip`（SHA256 `103CDCE2F51E72A2E1A6C42D736B18759A7B7A0F53109692CE05B514C730EFAC`）；
+  目录版 `release/HexVect_Windows_1.1.4/HexVect/`，开发态 `dist/HexVect/`。
+- 回退点：git 标签 `v1.1.3`、`v1.1.2`、`v1.1.1`、`v1.1.0`、`v1.0.105`；对应目录版和 zip 均保留。
 
 ### 1.1.3（已完成）
 
@@ -223,7 +237,7 @@ E:\HaiDouAssistant
 不解析封包、不改客户端文件、不做反作弊对抗。不要删除用户数据目录
 %APPDATA%\HexVect，也不要直接删除 dist/release/_stale_builds。
 
-当前版本 1.1.3，当前任务是：
+当前版本 1.1.4，当前任务是：
 【在这里写你要它做的事】
 
 工作流程：

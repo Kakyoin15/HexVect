@@ -49,10 +49,10 @@ def check_overlay_policy() -> None:
     assert plan("InProgress", shop_open=True, augment_visible=True).shop
     assert not plan("InProgress", shop_open=True, augment_visible=True, candidates=[1, 2, 3]).shop
     assert plan("InProgress", shop_open=True).shop
-    # 切屏（游戏/客户端不在前台）时不允许显示任何游戏浮层
-    assert not plan("ChampSelect", window_focused=False).champ
-    assert not plan("InProgress", shop_open=True, candidates=[1, 2, 3], window_focused=False).augments
-    assert not plan("InProgress", shop_open=True, window_focused=False).shop
+    # 1.1.4 回退：window_focused 不再阻断浮层（1.1.3 的严格焦点判断会导致完全无浮层）
+    assert plan("ChampSelect", window_focused=False).champ
+    assert plan("InProgress", shop_open=True, candidates=[1, 2, 3], window_focused=False).augments
+    assert plan("InProgress", shop_open=True, window_focused=False).shop
 
 
 def check_shop_text_detection() -> None:

@@ -117,18 +117,18 @@ def find_game_window(max_age: float = 0.40) -> Optional[Tuple[int, WinRect]]:
         return _game_cache[1]
     best = None
     for hwnd in _enum_windows():
-        if not user32.IsWindowVisible(hwnd) or _is_iconic(hwnd):
+        if not user32.IsWindowVisible(hwnd):
             continue
-        # 严格只认游戏窗口类名。旧实现还接受标题含“英雄联盟”的任意窗口，
-        # 切屏后浏览器标签（如“英雄联盟 - Chrome”）会被当成游戏，OCR 就会
-        # 读到网页里的“李青”等英雄名。
-        if class_name(hwnd) != "RiotWindowClass":
-            continue
+        cn = class_name(hwnd)
         rect = get_rect(hwnd)
         if not rect or rect.width < 640 or rect.height < 480:
             continue
-        if best is None or rect.width * rect.height > best[1].width * best[1].height:
-            best = (hwnd, rect)
+        tt = title(hwnd)
+        # 回退 1.1.3 的“只认 RiotWindowClass”：部分客户端/窗口模式下类名不同，
+        # 会导致完全找不到游戏窗口、所有浮层都不显示。恢复按类名/标题发现。
+        if cn == "RiotWindowClass" or ("League of Legends" in tt and cn != "RiotClientMain") or "英雄联盟" in tt:
+            if best is None or rect.width * rect.height > best[1].width * best[1].height:
+                best = (hwnd, rect)
     _game_cache = (now, best)
     return best
 
