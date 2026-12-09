@@ -7,6 +7,7 @@ import traceback
 
 from PySide6.QtCore import QEasingCurve, QPropertyAnimation, Qt, QTimer
 from PySide6.QtGui import QGuiApplication
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication
 
 from .core import paths
@@ -50,6 +51,44 @@ def main() -> int:
     app.setQuitOnLastWindowClosed(False)
     sys.excepthook = _log_exception
 
+    # 单实例锁：连续双击 exe 时，第二次只唤醒已有窗口，不再启动第二份
+    # OCR/浮层/托盘进程（旧版会累积进程，表现就是“重开几次后卡死”）。
+    lock_key = f"HexVect-single-{os.environ.get('USERNAME') or 'user'}"
+    probe = QLocalSocket()
+    probe.connectToServer(lock_key)
+    if probe.waitForConnected(600):
+        try:
+            probe.write(b"show")
+            probe.flush()
+            probe.waitForBytesWritten(300)
+            probe.disconnectFromServer()
+        except Exception:  # noqa: BLE001
+            pass
+        return 0
+    server = QLocalServer(app)
+    QLocalServer.removeServer(lock_key)
+    server.listen(lock_key)
+    app._hexvect_server = server  # type: ignore[attr-defined]  # 防回收
+    activate_holder = {"win": None}
+
+    def _activate_existing() -> None:
+        try:
+            while server.hasPendingConnections():
+                conn = server.nextPendingConnection()
+                if conn is not None:
+                    conn.readAll()
+                    conn.disconnectFromServer()
+            w = activate_holder.get("win")
+            if w is not None:
+                w.showNormal()
+                w.show()
+                w.raise_()
+                w.activateWindow()
+        except Exception:  # noqa: BLE001
+            pass
+
+    server.newConnection.connect(_activate_existing)
+
     # 仅用于截图/验收：临时强制主题，不落盘
     if os.environ.get("HDA_THEME"):
         settings.theme_mode = os.environ["HDA_THEME"]
@@ -77,6 +116,8 @@ def main() -> int:
         pass
 
     win = MainWindow(app, settings, session)
+    activate_holder["win"] = win
+    _activate_existing()
     if os.environ.get("HDA_W") or os.environ.get("HDA_H"):
         # 验收用：先把窗口调到目标尺寸，再让它正常走一遍布局
         win.resize(int(os.environ.get("HDA_W", "1280")), int(os.environ.get("HDA_H", "820")))
@@ -197,4 +238,10 @@ def main() -> int:
     app._stall_beat = heartbeat  # noqa: SLF001
 
     app.aboutToQuit.connect(_drain)
+    app.aboutToQuit.connect(lambda: session.stop())
+    try:
+        app.aboutToQuit.connect(hud.close_all)
+    except Exception:  # noqa: BLE001
+        pass
+    app.aboutToQuit.connect(lambda: QLocalServer.removeServer(lock_key))
     return app.exec()

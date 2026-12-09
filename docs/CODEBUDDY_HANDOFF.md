@@ -1,13 +1,13 @@
 # Codebuddy 接手说明
 
-最后更新：2026-12-09 · 当前版本：**1.1.5**
+最后更新：2026-12-09 · 当前版本：**1.1.6**
 
 ## 0. 最重要的事
 
 - **项目根目录是 `E:\HaiDouAssistant`**，不是 WorkBuddy 的 space 目录
   （`C:\Users\86130\WorkBuddy\spaces\2026_12_01_14-29-25` 只是会话工作区，不是源码）。
-- 版本号在 `app/core/paths.py` 的 `VERSION`，当前为 `1.1.5`。
-- 项目已建立 git：基线提交 `6bf8e02`，回退标签 `v1.0.105`、`v1.1.0`、`v1.1.1`、`v1.1.2`、`v1.1.3`、`v1.1.4`。改代码前先确认 `git status` 干净；出问题用 `git diff` / `git checkout v1.0.105` 回退。
+- 版本号在 `app/core/paths.py` 的 `VERSION`，当前为 `1.1.6`。
+- 项目已建立 git：基线提交 `6bf8e02`，回退标签 `v1.0.105`、`v1.1.0`、`v1.1.1`、`v1.1.2`、`v1.1.3`、`v1.1.4`、`v1.1.5`。改代码前先确认 `git status` 干净；出问题用 `git diff` / `git checkout v1.0.105` 回退。
 - **不要删除**：
   - `%APPDATA%\HexVect\`：用户设置、战绩、日志、截图。
   - `release/`、`dist/`：给用户的分发包。
@@ -85,6 +85,26 @@ python app/tools/build_dataset.py
   - 重识别 0.4s，balanced/quality 下 InGame 轮询约 100ms。
 - 用一张 2560×1440 的真实三选一截图测试，3 张名字全部识别正确。
 - 回归新增“描述行不能生成候选”断言。
+
+### 1.1.6（已完成）
+
+- 选人卡数 2/3 闪烁：
+  - 槽位级滞回：空读保留最后一张 1.5 秒；新卡名连续两帧一致才替换；同一张卡持续出现时刷新时间；
+  - `_publish_offer_slots` 首次非空立即发布，后续变化仍两帧防抖；
+  - `ChampSelectOverlay` 用客户端候选补齐到 2~3 张（客户端候选仅 2~3 个时）。
+- 选人识别提速：
+  - ChampSelect 轮询 70ms（均衡/高配）、100ms（低配模式）、150ms（低配档）；
+  - 阈值重试链 170/180/190/200/140，命中后按槽位缓存。
+- 连续重开卡死：
+  - `main.py` 增加 `QLocalServer` 单实例锁；第二次启动只发 `show` 并退出；
+  - 已有实例收到连接后 `showNormal/show/raise_/activateWindow`；
+  - `aboutToQuit` 停止 session、关闭浮层、删除单实例管道。
+- 注意：旧版本没有单实例锁；测试 1.1.6 前要先从托盘/任务管理器彻底退出旧版，否则可能两份同时运行。
+- 回归新增：槽位空读保持、换卡两帧、首次立即发布。
+- 交付：`release/HexVect_Windows_v1.1.6.zip`（SHA256 `3ED17C2734C86E7BB833FC6A1EEAF3CDAAC5BE9FD169BC475E36DDB9C00175B0`）；
+  目录版 `release/HexVect_Windows_1.1.6/HexVect/`，开发态 `dist/HexVect/`。
+- 单实例实测：连续启动两次，进程数保持 1；第二份退出，第一份正常退出。
+- 回退点：git 标签 `v1.1.5`、`v1.1.4`、`v1.1.3`、`v1.1.2`、`v1.1.1`、`v1.1.0`、`v1.0.105`；对应目录版和 zip 均保留。
 
 ### 1.1.5（已完成）
 
@@ -250,7 +270,7 @@ E:\HaiDouAssistant
 不解析封包、不改客户端文件、不做反作弊对抗。不要删除用户数据目录
 %APPDATA%\HexVect，也不要直接删除 dist/release/_stale_builds。
 
-当前版本 1.1.5，当前任务是：
+当前版本 1.1.6，当前任务是：
 【在这里写你要它做的事】
 
 工作流程：

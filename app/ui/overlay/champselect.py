@@ -189,10 +189,13 @@ class ChampSelectOverlay(OverlayWindow):
                 if cid and cid not in seen_ids:
                     seen_ids.add(cid)
                     bench.append(c)
-            if len(bench) == 1 and 2 <= len(client_bench) <= 3:
+            target = 3 if 2 <= len(client_bench) <= 3 else len(offer_bench)
+            if 1 <= len(bench) < target and 2 <= len(client_bench) <= 3:
                 for c in client_bench:
+                    if len(bench) >= target:
+                        break
                     cid = int(c.get("id") or 0)
-                    if cid and cid not in seen_ids and len(bench) < 3:
+                    if cid and cid not in seen_ids:
                         seen_ids.add(cid)
                         bench.append(c)
             elif not bench:

@@ -529,6 +529,35 @@ def check_champ_offer_title_ratio() -> None:
     assert obj._match_champ_text("李青") == lee
 
 
+def check_offer_slot_hysteresis() -> None:
+    """单帧漏读/换字不能立刻把选人卡从 3 张掉到 2 张。"""
+    obj = types.SimpleNamespace(
+        _offer_slots={}, _offer_empty={}, _offer_slot_ts={},
+        _offer_slot_pending={}, _offer_slot_hits={},
+        _offer_pending=[], _offer_stable_hits=0,
+        st=types.SimpleNamespace(offer_ids=[]), _emit=lambda *a, **k: None,
+    )
+    obj._apply_offer_slot = types.MethodType(GameSession._apply_offer_slot, obj)
+    obj._publish_offer_slots = types.MethodType(GameSession._publish_offer_slots, obj)
+
+    obj._apply_offer_slot("champ_offer_0", [1])
+    assert obj._offer_slots["champ_offer_0"] == [1]
+    obj._apply_offer_slot("champ_offer_0", [])
+    assert obj._offer_slots["champ_offer_0"] == [1], "single empty frame must keep the card"
+    obj._apply_offer_slot("champ_offer_0", [2])
+    assert obj._offer_slots["champ_offer_0"] == [1], "new id needs two frames"
+    obj._apply_offer_slot("champ_offer_0", [2])
+    assert obj._offer_slots["champ_offer_0"] == [2]
+    obj._offer_slot_ts["champ_offer_0"] = time.time() - 2.0
+    obj._apply_offer_slot("champ_offer_0", [])
+    assert obj._offer_slots["champ_offer_0"] == [], "stale slot should clear after 1.5s"
+
+    # 首次结果立即发布，后续变化才走两帧防抖
+    obj._offer_slots = {"champ_offer_0": [1]}
+    obj._publish_offer_slots()
+    assert obj.st.offer_ids == [1], obj.st.offer_ids
+
+
 def check_ocr_tag_priority() -> None:
     """海克斯卡必须排在商店大图前面，否则卡出现时会被商店 OCR 压后。"""
     from app.services.ocr import OcrWorker
@@ -777,6 +806,7 @@ def main() -> int:
     check_augment_rarity_suffix()
     check_bench_accepts_int_list()
     check_champ_offer_title_ratio()
+    check_offer_slot_hysteresis()
     check_augment_slots_ok()
     check_screen_downscale()
     check_lite_mode_threshold()

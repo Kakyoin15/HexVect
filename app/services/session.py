@@ -201,6 +201,9 @@ class GameSession(QObject):
         self._champ_threshold: Dict[str, float] = {}
         self._offer_slots: Dict[str, List[int]] = {}
         self._offer_empty: Dict[str, int] = {}
+        self._offer_slot_ts: Dict[str, float] = {}
+        self._offer_slot_pending: Dict[str, tuple] = {}
+        self._offer_slot_hits: Dict[str, int] = {}
         self._offer_pending: List[int] = []
         self._offer_stable_hits = 0
         self._last_champ_probe = 0.0
@@ -445,7 +448,7 @@ class GameSession(QObject):
                 if sid and sid != getattr(self, "_cs_session", ""):
                     # 新的一轮选人：清掉上一把的英雄/候选，避免卡牌翻转期还显示旧推荐
                     self._cs_session = sid
-                    self._offer_slots = {}
+                    self._reset_offer_state()
                     self.st.champion_id = 0
                     self.st.pick_locked = False
                     self.st.bench = []
@@ -458,8 +461,7 @@ class GameSession(QObject):
                 self.st.champion_id = parsed["my_champion"]
                 self.st.pick_locked = bool(parsed.get("pick_locked"))
                 if int(parsed["my_champion"] or 0) != old_champ:
-                    self._offer_slots = {}
-                    self._offer_empty = {}
+                    self._reset_offer_state()
                     self.st.offer_ids = []
                 self.st.bench = [c for c in parsed["bench"] if c]
                 self.st.my_team = parsed["my_team"]
@@ -895,6 +897,56 @@ class GameSession(QObject):
                 frame = prepare_champ_frame(frame, self._champ_threshold.get(key, 160.0))
             self.ocr_worker.put(frame, key)
 
+    def _reset_offer_state(self) -> None:
+        self._offer_slots = {}
+        self._offer_empty = {}
+        self._offer_slot_ts = {}
+        self._offer_slot_pending = {}
+        self._offer_slot_hits = {}
+        self._offer_pending = []
+        self._offer_stable_hits = 0
+
+    def _apply_offer_slot(self, slot: str, found: List[int]) -> None:
+        """单个大卡槽位带滞回：单帧漏读/换字不能立刻把卡从推荐里删掉。
+
+        旧逻辑一帧没读到就 `_offer_slots[slot]=[]`，三张卡会在 3/2 之间反复跳。
+        现在：
+        - 同一张卡持续出现时刷新时间；
+        - 新卡名要连续两帧一致才替换；
+        - 空读保留最后一张 1.5 秒，超过才清空。
+        """
+        now = time.time()
+        if found:
+            cid = int(found[0])
+            cur = list(self._offer_slots.get(slot) or [])
+            if cur == [cid]:
+                self._offer_slot_ts[slot] = now
+                self._offer_slot_pending[slot] = ()
+                self._offer_slot_hits[slot] = 0
+                return
+            pending = self._offer_slot_pending.get(slot) or ()
+            if pending == (cid,):
+                hits = int(self._offer_slot_hits.get(slot, 0)) + 1
+            else:
+                self._offer_slot_pending[slot] = (cid,)
+                hits = 1
+            self._offer_slot_hits[slot] = hits
+            # 首次出现立即采用；换卡名要连续两帧，避免单帧错字让推荐闪动。
+            if not cur or hits >= 2:
+                self._offer_slots[slot] = [cid]
+                self._offer_slot_ts[slot] = now
+                self._offer_slot_pending[slot] = ()
+                self._offer_slot_hits[slot] = 0
+            else:
+                self._offer_slot_ts[slot] = now
+        else:
+            ts = float(self._offer_slot_ts.get(slot, 0.0) or 0.0)
+            if ts and now - ts > 1.5:
+                self._offer_slots[slot] = []
+                self._offer_slot_ts[slot] = 0.0
+                self._offer_slot_pending[slot] = ()
+                self._offer_slot_hits[slot] = 0
+
     def _publish_offer_slots(self) -> None:
         merged: List[int] = []
         for key in ("champ_offer_0", "champ_offer_1", "champ_offer_2", "champ_offer"):
@@ -904,6 +956,14 @@ class GameSession(QObject):
         if merged == self.st.offer_ids:
             self._offer_pending = list(merged)
             self._offer_stable_hits = 0
+            return
+        # 首次出现（没有旧候选）立即发布，别让玩家干等两帧；
+        # 后续变化仍要连续两帧一致，防止 OCR 抖动改推荐。
+        if not self.st.offer_ids:
+            self.st.offer_ids = list(merged)
+            self._offer_pending = list(merged)
+            self._offer_stable_hits = 0
+            self._emit()
             return
         # 卡面 OCR 每 100ms 可能多认/漏认一个英雄；旧逻辑一变化就重排整个推荐框，
         # 视觉上就是“英雄推荐一直闪”。同一组结果连续两帧才采纳，先稳住列表。
@@ -1115,11 +1175,10 @@ class GameSession(QObject):
         text = compact(res.joined())
         if not text:
             if res.tag.startswith("champ_offer"):
-                # 单帧空读可能只是鼠标悬停/卡面动画，连续两帧才清槽，避免推荐框闪没
-                self._offer_empty[res.tag] = self._offer_empty.get(res.tag, 0) + 1
-                if self._offer_empty[res.tag] >= 2:
-                    self._offer_slots[res.tag] = []
-                    self._publish_offer_slots()
+                # 空读不能立刻清槽：交给 _apply_offer_slot 的 1.5 秒保持
+                slot = res.tag if res.tag != "champ_offer" else "champ_offer_0"
+                self._apply_offer_slot(slot, [])
+                self._publish_offer_slots()
             elif res.tag == "augments":
                 self._note_empty_augment()
             elif res.tag == "shop" and self.st.shop_open:
@@ -1145,8 +1204,10 @@ class GameSession(QObject):
                 # 记住命中的阈值，下一帧直接用它，避免每帧跑整条链。
                 raw = self._champ_frames.get(res.tag)
                 if raw is not None:
-                    tried = {float(self._champ_threshold.get(res.tag, 160.0)), 180.0}
-                    for thr in (180.0, 170.0, 190.0, 200.0, 140.0):
+                    # 只跳过本帧已用过的阈值；180 必须保留在重试链里
+                    # （无畏战车等卡在 180 才清楚）。
+                    tried = {float(self._champ_threshold.get(res.tag, 160.0))}
+                    for thr in (170.0, 180.0, 190.0, 200.0, 140.0):
                         if thr in tried:
                             continue
                         tried.add(thr)
@@ -1160,8 +1221,7 @@ class GameSession(QObject):
                         if found:
                             self._champ_threshold[res.tag] = thr
                             break
-            self._offer_slots[slot] = found
-            self._offer_empty[slot] = 0
+            self._apply_offer_slot(slot, found)
             self._publish_offer_slots()
             return
 
@@ -1483,6 +1543,14 @@ class GameSession(QObject):
                 interval = min(interval, 0.16 if self._lite else 0.12)
             else:
                 interval = min(interval, 0.10 if self._lite else 0.07)
+        # 选人阶段不在游戏内，可以比 140ms 更快；三个槽位 OCR 约 60~120ms，
+        # 用 70~100ms 轮询能明显缩短“卡面出现 → 浮层出现”的时间。
+        if getattr(self.st, "phase", "") == "ChampSelect" and self.s.overlay.champ_select:
+            tier = perf.get("tier")
+            if tier in ("balanced", "high"):
+                interval = min(interval, 0.10 if self._lite else 0.07)
+            elif tier == "low":
+                interval = min(interval, 0.15)
         if now - self._last_screen >= interval:
             self._last_screen = now
             try:
