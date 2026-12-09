@@ -49,6 +49,10 @@ def check_overlay_policy() -> None:
     assert plan("InProgress", shop_open=True, augment_visible=True).shop
     assert not plan("InProgress", shop_open=True, augment_visible=True, candidates=[1, 2, 3]).shop
     assert plan("InProgress", shop_open=True).shop
+    # 切屏（游戏/客户端不在前台）时不允许显示任何游戏浮层
+    assert not plan("ChampSelect", window_focused=False).champ
+    assert not plan("InProgress", shop_open=True, candidates=[1, 2, 3], window_focused=False).augments
+    assert not plan("InProgress", shop_open=True, window_focused=False).shop
 
 
 def check_shop_text_detection() -> None:
@@ -495,6 +499,36 @@ def check_bench_accepts_int_list() -> None:
     assert parsed["bench"] == [163, 27], parsed["bench"]
 
 
+def check_champ_offer_title_ratio() -> None:
+    """选人卡名按称号匹配，单字英雄名不能把“灰烬驱魔人”认成“烬”。"""
+    from app.services.dataset import get_dataset
+
+    ds = get_dataset()
+    titles = {}
+    names = {}
+    for c in ds.champions:
+        title = (c.get("title") or "").replace(" ", "")
+        name = (c.get("name") or "").replace(" ", "")
+        if title:
+            titles[title] = int(c["id"])
+        if name:
+            names[name] = int(c["id"])
+
+    obj = types.SimpleNamespace(_title_map=titles, _name_map=names)
+    obj._match_champ_text = types.MethodType(GameSession._match_champ_text, obj)
+
+    locke = next(int(c["id"]) for c in ds.champions if c["name"] == "洛克")
+    urgot = next(int(c["id"]) for c in ds.champions if c["name"] == "厄加特")
+    jarvan = next(int(c["id"]) for c in ds.champions if c["name"] == "嘉文四世")
+    lee = next(int(c["id"]) for c in ds.champions if c["name"] == "李青")
+
+    assert obj._match_champ_text("灰烬驱麻人") == locke
+    assert obj._match_champ_text("无畏战车") == urgot
+    assert obj._match_champ_text("德玛西亚子") == jarvan
+    assert obj._match_champ_text("烬") == 0, "single-char 烬 must not match a long title"
+    assert obj._match_champ_text("李青") == lee
+
+
 def check_ocr_tag_priority() -> None:
     """海克斯卡必须排在商店大图前面，否则卡出现时会被商店 OCR 压后。"""
     from app.services.ocr import OcrWorker
@@ -742,6 +776,7 @@ def main() -> int:
     check_augment_two_cards_publish()
     check_augment_rarity_suffix()
     check_bench_accepts_int_list()
+    check_champ_offer_title_ratio()
     check_augment_slots_ok()
     check_screen_downscale()
     check_lite_mode_threshold()

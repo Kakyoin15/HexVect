@@ -95,6 +95,14 @@ def _enum_windows():
 
 _game_cache: Tuple[float, Optional[Tuple[int, WinRect]]] = (0.0, None)
 _client_cache: Tuple[float, Optional[Tuple[int, WinRect]]] = (0.0, None)
+_champ_cache: Tuple[float, Optional[Tuple[int, WinRect]]] = (0.0, None)
+
+
+def _is_iconic(hwnd: int) -> bool:
+    try:
+        return bool(user32.IsIconic(hwnd))
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def find_game_window(max_age: float = 0.40) -> Optional[Tuple[int, WinRect]]:
@@ -109,18 +117,47 @@ def find_game_window(max_age: float = 0.40) -> Optional[Tuple[int, WinRect]]:
         return _game_cache[1]
     best = None
     for hwnd in _enum_windows():
-        if not user32.IsWindowVisible(hwnd):
+        if not user32.IsWindowVisible(hwnd) or _is_iconic(hwnd):
             continue
-        cn = class_name(hwnd)
+        # 严格只认游戏窗口类名。旧实现还接受标题含“英雄联盟”的任意窗口，
+        # 切屏后浏览器标签（如“英雄联盟 - Chrome”）会被当成游戏，OCR 就会
+        # 读到网页里的“李青”等英雄名。
+        if class_name(hwnd) != "RiotWindowClass":
+            continue
         rect = get_rect(hwnd)
         if not rect or rect.width < 640 or rect.height < 480:
             continue
-        tt = title(hwnd)
-        if cn == "RiotWindowClass" or ("League of Legends" in tt and cn != "RiotClientMain") or "英雄联盟" in tt:
-            if best is None or rect.width * rect.height > best[1].width * best[1].height:
-                best = (hwnd, rect)
+        if best is None or rect.width * rect.height > best[1].width * best[1].height:
+            best = (hwnd, rect)
     _game_cache = (now, best)
     return best
+
+
+def find_champ_select_window(max_age: float = 0.40) -> Optional[Tuple[int, WinRect]]:
+    """选人界面只认 League 客户端渲染窗。
+
+    不能回退到 Riot Client 启动器（RCLIENT）：启动器里有新闻/轮换/商城，
+    可能正好包含“李青”等英雄名；切屏后 OCR 读到启动器就会乱推荐。
+    """
+    global _champ_cache
+    now = time.monotonic()
+    if now - _champ_cache[0] < max_age:
+        return _champ_cache[1]
+    best = None
+    for hwnd in _enum_windows():
+        if not user32.IsWindowVisible(hwnd) or _is_iconic(hwnd):
+            continue
+        cn = class_name(hwnd)
+        if cn not in ("LeagueClientUxRender", "RiotClientMain"):
+            continue
+        rect = get_rect(hwnd)
+        if not rect or rect.width <= 400:
+            continue
+        score = (3 if cn == "LeagueClientUxRender" else 2) * 1e9 + rect.width * rect.height
+        if best is None or score > best[0]:
+            best = (score, (hwnd, rect))
+    _champ_cache = (now, best[1] if best else None)
+    return _champ_cache[1]
 
 
 def find_client_window(max_age: float = 0.40) -> Optional[Tuple[int, WinRect]]:
@@ -189,6 +226,24 @@ def set_click_through(hwnd: int, enabled: bool) -> None:
 
 def foreground_is(hwnd: int) -> bool:
     return int(user32.GetForegroundWindow()) == int(hwnd)
+
+
+def point_belongs_to_window(hwnd: int, x: int, y: int) -> bool:
+    """目标点最上层的窗口是否属于指定游戏/客户端窗口。
+
+    切屏后游戏窗口坐标处可能已经是浏览器/聊天窗口；只靠窗口存在性会截到
+    别的程序文字（例如“李青”）。这里用 WindowFromPoint + 根窗口/进程号双重校验。
+    """
+    try:
+        pt = wt.POINT(int(x), int(y))
+        hit = int(user32.WindowFromPoint(pt))
+        if not hit:
+            return False
+        root = int(user32.GetAncestor(hit, 2)) or hit  # GA_ROOT
+        target = int(hwnd)
+        return root == target or pid_of(root) == pid_of(target)
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def keep_topmost(hwnd: int) -> None:

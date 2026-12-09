@@ -1,13 +1,13 @@
 # Codebuddy 接手说明
 
-最后更新：2026-12-09 · 当前版本：**1.1.2**
+最后更新：2026-12-09 · 当前版本：**1.1.3**
 
 ## 0. 最重要的事
 
 - **项目根目录是 `E:\HaiDouAssistant`**，不是 WorkBuddy 的 space 目录
   （`C:\Users\86130\WorkBuddy\spaces\2026_12_01_14-29-25` 只是会话工作区，不是源码）。
-- 版本号在 `app/core/paths.py` 的 `VERSION`，当前为 `1.1.2`。
-- 项目已建立 git：基线提交 `6bf8e02`，回退标签 `v1.0.105`、`v1.1.0`、`v1.1.1`。改代码前先确认 `git status` 干净；出问题用 `git diff` / `git checkout v1.0.105` 回退。
+- 版本号在 `app/core/paths.py` 的 `VERSION`，当前为 `1.1.3`。
+- 项目已建立 git：基线提交 `6bf8e02`，回退标签 `v1.0.105`、`v1.1.0`、`v1.1.1`、`v1.1.2`。改代码前先确认 `git status` 干净；出问题用 `git diff` / `git checkout v1.0.105` 回退。
 - **不要删除**：
   - `%APPDATA%\HexVect\`：用户设置、战绩、日志、截图。
   - `release/`、`dist/`：给用户的分发包。
@@ -85,6 +85,24 @@ python app/tools/build_dataset.py
   - 重识别 0.4s，balanced/quality 下 InGame 轮询约 100ms。
 - 用一张 2560×1440 的真实三选一截图测试，3 张名字全部识别正确。
 - 回归新增“描述行不能生成候选”断言。
+
+### 1.1.3（已完成）
+
+- 「切屏就出现李青」：
+  - `find_game_window` 只认 `RiotWindowClass`，不再接受标题含“英雄联盟”的浏览器/任意窗口；
+  - 选人只认 `LeagueClientUxRender` / `RiotClientMain`，不再回退 Riot Client 启动器（RCLIENT）；
+  - `_valid_ocr_target` 要求目标窗口是前台窗口，且目标点最上层窗口根/进程属于该窗口；
+  - 失焦时停止 OCR 并设置 `window_focused=False`，`plan_overlays` 直接隐藏所有游戏浮层；日志会写“失焦，暂停 OCR”。
+- 选人三张大卡：
+  - `champ_offer_0/1/2` 改为左/中/右槽位，y=0.50~0.77，排除下方备战席小卡行；
+  - 卡名先二值化（阈值 160）+ 2x，漏读时用 180 再试一次；
+  - 卡名匹配只用英雄称号 + 长度比，修复“灰烬驱魔人”被单字名“烬”抢先匹配；
+  - 未选英雄时 OCR 优先，客户端 bench/pickable 只在 OCR 全空时兜底。
+- 用用户提供的 4 张真实选人截图验证：2 卡（辛吉德/洛）、3 卡（厄加特/库奇/洛克）、2 卡（嘉文四世/莫德凯撒）均能读全，不再出现李青。
+- 回归新增：`window_focused` 失焦隐藏、称号长度比（灰烬驱魔人 ≠ 烬）。
+- 交付：`release/HexVect_Windows_v1.1.3.zip`（SHA256 `04C0D26B18591E397C67325D89502482442483F4AC711D64DA4D8420D0BD22EA`）；
+  目录版 `release/HexVect_Windows_1.1.3/HexVect/`，开发态 `dist/HexVect/`。
+- 回退点：git 标签 `v1.1.2`、`v1.1.1`、`v1.1.0`、`v1.0.105`；对应目录版和 zip 均保留。
 
 ### 1.1.2（已完成）
 
@@ -205,7 +223,7 @@ E:\HaiDouAssistant
 不解析封包、不改客户端文件、不做反作弊对抗。不要删除用户数据目录
 %APPDATA%\HexVect，也不要直接删除 dist/release/_stale_builds。
 
-当前版本 1.1.2，当前任务是：
+当前版本 1.1.3，当前任务是：
 【在这里写你要它做的事】
 
 工作流程：

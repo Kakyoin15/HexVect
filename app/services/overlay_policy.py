@@ -37,6 +37,11 @@ def plan_overlays(
     connected = bool(st.get("connected"))
     candidates = bool(st.get("candidates"))
 
+    # 游戏/客户端不在前台时不要显示游戏浮层：切屏后截屏区域可能是浏览器，
+    # 既会 OCR 到别的程序文字，也会让用户看到过期的推荐。
+    if not bool(st.get("window_focused", True)) and phase in ("ChampSelect", "InProgress", "Reconnect"):
+        return OverlayPlan()
+
     post = bool(
         getattr(overlay, "post_game", False)
         and phase in ("EndOfGame", "PreEndOfGame", "WaitingForStats")

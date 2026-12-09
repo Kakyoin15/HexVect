@@ -66,6 +66,29 @@ def prepare_augment_frame(img: np.ndarray) -> np.ndarray:
         return img
 
 
+def prepare_champ_frame(img: np.ndarray, threshold: float = 160.0) -> np.ndarray:
+    """选人卡名：浅色字 + 深色卡面，二值化 + 2 倍放大后 WinRT 更稳定。
+
+    实测大卡名字在低对比/描边背景下，原图或普通亮度拉伸会漏读；
+    阈值 160 左右把卡面纹理压掉，只留名字笔画，能读出
+    “炼金术士 / 德玛西亚皇子”这类之前整张卡都识别不到的标题。
+    个别卡（金色/高光名字）在 180 下更清楚，调用方可在漏读时用 180 重试。
+    """
+    if img is None or img.size == 0:
+        return img
+    try:
+        b = img[:, :, 0].astype(np.float32)
+        g = img[:, :, 1].astype(np.float32)
+        r = img[:, :, 2].astype(np.float32)
+        lum = 0.114 * b + 0.587 * g + 0.299 * r
+        mask = (lum > float(threshold)).astype(np.uint8) * 255
+        dark = 255 - mask  # 黑字白底
+        rgb = np.dstack([dark, dark, dark])
+        return np.repeat(np.repeat(rgb, 2, axis=0), 2, axis=1)
+    except Exception:  # noqa: BLE001
+        return img
+
+
 @dataclass
 class Line:
     text: str

@@ -19,7 +19,15 @@ from PySide6.QtCore import QObject, QTimer, Signal
 from ..core.config import Settings
 from . import gamewin, lcu
 from .dataset import Dataset, get_dataset
-from .ocr import FrameGate, OcrEngine, OcrResult, OcrWorker, compact, prepare_augment_frame
+from .ocr import (
+    FrameGate,
+    OcrEngine,
+    OcrResult,
+    OcrWorker,
+    compact,
+    prepare_augment_frame,
+    prepare_champ_frame,
+)
 from .recommender import PickState, Recommender
 from .screen import DEFAULT_REGIONS, Region, ScreenCapture
 
@@ -47,6 +55,7 @@ AUGMENT_HINTS = ("海克斯", "强化", "选择一个", "轮")
 class SessionState:
     phase: str = ""
     connected: bool = False
+    window_focused: bool = True
     lcu_source: str = ""
     summoner: str = ""
     summoner_icon: int = 0
@@ -80,7 +89,8 @@ class SessionState:
 
     def dict(self) -> Dict[str, Any]:
         return {
-            "phase": self.phase, "connected": self.connected, "summoner": self.summoner,
+            "phase": self.phase, "connected": self.connected, "window_focused": self.window_focused,
+            "summoner": self.summoner,
             "champion_id": self.champion_id, "pick_locked": self.pick_locked,
             "bench": self.bench, "my_team": self.my_team,
             "their_team": self.their_team, "party": self.party, "timer": self.timer,
@@ -129,10 +139,14 @@ class GameSession(QObject):
         self._honor_gid_next = 0.0
         self._honor_gave_up = False
         self._title_map: Dict[str, int] = {}
+        self._name_map: Dict[str, int] = {}
         for c in self.ds.champions:
-            for key in (c.get("title") or "", c.get("name") or ""):
-                if key:
-                    self._title_map[key.replace(" ", "")] = int(c["id"])
+            title = (c.get("title") or "").replace(" ", "")
+            name = (c.get("name") or "").replace(" ", "")
+            if title:
+                self._title_map[title] = int(c["id"])
+            if name:
+                self._name_map[name] = int(c["id"])
         self._regions: Dict[str, Region] = dict(DEFAULT_REGIONS)
         old_shop = self.s.regions.get("shop") or {}
         if abs(float(old_shop.get("x", 0)) - 0.02) < 0.01 and abs(float(old_shop.get("w", 0)) - 0.34) < 0.01:
@@ -183,6 +197,7 @@ class GameSession(QObject):
         self._augment_confident = False
         self._augment_raw_frame = None
         self._augment_raw_ts = 0.0
+        self._champ_frames: Dict[str, np.ndarray] = {}
         self._offer_slots: Dict[str, List[int]] = {}
         self._offer_empty: Dict[str, int] = {}
         self._offer_pending: List[int] = []
@@ -406,27 +421,25 @@ class GameSession(QObject):
             if sess:
                 parsed = lcu.parse_champ_select(sess)
                 self._fill_champ_select_identity(parsed)
-                # ARAM 未选英雄前 benchChampions 有时为空，卡面 OCR 也可能漏读；
-                # /pickable-champion-ids 会返回当前卡面上的 2~4 个可选英雄。
-                # 即使客户端把某张卡当成“当前英雄”（悬停/默认），也把其余可选英雄
-                # 并进 bench，保证三张卡的强度都能看到。
-                try:
-                    pickable = self.client.pickable_champion_ids()
-                except Exception:  # noqa: BLE001
-                    pickable = []
-                if 0 < len(pickable) <= 6:
-                    if not int(parsed.get("my_champion") or 0):
+                # 未选英雄时 benchChampions 是客户端给的卡面/备战席候选，优先保留。
+                # pickable 只用于诊断和“bench 为空”时的兜底：它可能只返回当前
+                # 高亮的一张，或混入备战席/重随池英雄，直接当候选会出现
+                # “只推荐一个”或“李青”这种不在大卡上的英雄。
+                if not int(parsed.get("my_champion") or 0):
+                    try:
+                        pickable = self.client.pickable_champion_ids()
+                    except Exception:  # noqa: BLE001
+                        pickable = []
+                    if not parsed.get("bench") and 2 <= len(pickable) <= 6:
                         parsed["bench"] = list(pickable)
-                    else:
-                        merged = list(parsed["bench"])
-                        for cid in pickable:
-                            if cid not in merged:
-                                merged.append(int(cid))
-                        parsed["bench"] = merged
                     key = tuple(pickable)
                     if key != getattr(self, "_last_pickable", ()):
                         self._last_pickable = key
-                        self.log.emit("info", f"可选英雄 {len(pickable)} 个（客户端接口）")
+                        self.log.emit(
+                            "info",
+                            f"客户端可选英雄 {len(pickable)} 个：{pickable[:8]}；"
+                            f"benchChampions={len(parsed.get('bench') or [])}",
+                        )
                 sid = parsed.get("session_id") or ""
                 if sid and sid != getattr(self, "_cs_session", ""):
                     # 新的一轮选人：清掉上一把的英雄/候选，避免卡牌翻转期还显示旧推荐
@@ -772,9 +785,11 @@ class GameSession(QObject):
         o = self.s.overlay
         regions: List[str] = []
         if phase == "ChampSelect" and o.champ_select:
-            regions.append("champ_cards")
-            # 一整个标题带读取，兼容 2 选 1 / 3 选 1 的不同卡位
-            regions.append("champ_offer")
+            # 三张大卡分槽识别：宽区域会把底部备战席名字一起读进来，
+            # 导致推荐出现卡面上根本没有的英雄（如“李青”）。
+            regions.append("champ_offer_0")
+            regions.append("champ_offer_1")
+            regions.append("champ_offer_2")
         if phase in ("InProgress", "Reconnect"):
             # 海克斯浮层开启时始终扫描卡名带：商店开着也要扫，否则卡出现时
             # 会整轮漏识别。_poll_screen 对“商店开着”的情况做低频探测，
@@ -785,6 +800,18 @@ class GameSession(QObject):
             if o.shop and not self.st.candidates and phase == "InProgress":
                 regions.append("shop")
         return regions
+
+    def _valid_ocr_target(self, hwnd: int, rect) -> bool:
+        """严格确认截图目标就是当前前台的游戏/客户端窗口。
+
+        切屏后目标坐标处可能是浏览器/聊天窗口；只认前台窗口 + 目标点最上层
+        窗口属于同一进程，避免 OCR 读到别的程序里的英雄名。
+        """
+        if not gamewin.foreground_is(hwnd):
+            return False
+        x = rect.left + max(8, rect.width // 2)
+        y = rect.top + max(8, int(rect.height * 0.45))
+        return gamewin.point_belongs_to_window(hwnd, x, y)
 
     def _ocr_target_rect(self, phase: str) -> Optional[Tuple[int, int, int, int]]:
         """OCR 只允许在游戏/选人客户端窗口内进行。
@@ -797,13 +824,19 @@ class GameSession(QObject):
         if phase in ("InProgress", "GameStart", "Reconnect"):
             win = gamewin.find_game_window()
             if win:
-                _, rect = win
+                hwnd, rect = win
+                if not self._valid_ocr_target(hwnd, rect):
+                    return None
                 return rect.as_tuple()
             return None
         if phase == "ChampSelect":
-            win = gamewin.find_client_window() or gamewin.find_game_window()
+            # 只认 League 客户端渲染窗；不回退到 Riot Client 启动器或游戏窗口，
+            # 启动器新闻/轮换里可能有英雄名，切屏后会误识别。
+            win = gamewin.find_champ_select_window()
             if win:
-                _, rect = win
+                hwnd, rect = win
+                if not self._valid_ocr_target(hwnd, rect):
+                    return None
                 return rect.as_tuple()
             return None
         return None
@@ -816,8 +849,16 @@ class GameSession(QObject):
         if not regions:
             return
         target = self._ocr_target_rect(phase)
+        focused = bool(target)
+        if self.st.window_focused != focused:
+            self.st.window_focused = focused
+            self.log.emit(
+                "info",
+                "OCR 目标窗口在前台，恢复识别" if focused else "游戏/客户端失焦，暂停 OCR 并隐藏浮层",
+            )
+            self._emit()
         if not target:
-            # 没有确认是游戏/选人窗口，绝不扫描桌面其他区域。
+            # 没有确认是前台游戏/客户端窗口，绝不扫描桌面其他区域。
             return
         if phase in ("InProgress", "GameStart", "Reconnect"):
             self.st.game_rect = target
@@ -869,6 +910,10 @@ class GameSession(QObject):
                 # 原图先交给 OCR；只有不足 3 张时 _on_ocr 才会用增强图重试。
                 self._augment_raw_frame = frame
                 self._augment_raw_ts = now
+            elif key.startswith("champ_offer"):
+                # 选人卡名用二值化+2x，原图/普通亮度拉伸会漏读大卡标题。
+                self._champ_frames[key] = frame
+                frame = prepare_champ_frame(frame)
             self.ocr_worker.put(frame, key)
 
     def _publish_offer_slots(self) -> None:
@@ -1062,6 +1107,27 @@ class GameSession(QObject):
         self._augment_confident = confident
         return out
 
+    def _match_champ_text(self, key: str) -> int:
+        """选人大卡显示的是英雄称号；按称号模糊匹配，短名字要求长度相近。
+
+        旧实现把英雄名也放进匹配池，“烬”这种单字名会命中“灰烬驱魔人”
+        里的“烬”，把洛克错认成烬；这里只对称号做模糊匹配，另加长度比过滤。
+        """
+        key = (key or "").strip().replace(" ", "")
+        if len(key) < 2:
+            return 0
+        cid = self._title_map.get(key) or self._name_map.get(key)
+        if cid:
+            return int(cid)
+        name, score = OcrEngine.best_match(key, list(self._title_map.keys()), threshold=0.58)
+        if not name:
+            return 0
+        canonical = name.replace(" ", "")
+        ratio = min(len(key), len(canonical)) / max(len(key), len(canonical))
+        if ratio < 0.60:
+            return 0
+        return int(self._title_map.get(name) or 0)
+
     def _on_ocr(self, res: OcrResult) -> None:
         self.st.ocr_ms = res.elapsed_ms
         self.st.ocr_backend = res.backend
@@ -1092,13 +1158,21 @@ class GameSession(QObject):
                 key = line.text.strip().replace(" ", "")
                 if len(key) < 2 or len(key) > 12:
                     continue
-                cid = self._title_map.get(key)
-                if cid is None:
-                    name, score = OcrEngine.best_match(key, list(self._title_map.keys()), threshold=0.58)
-                    if name:
-                        cid = self._title_map.get(name)
+                cid = self._match_champ_text(key)
                 if cid and cid not in found:
                     found.append(cid)
+            if not found:
+                # 主阈值（160）漏读时，用 180 对同一张卡重试一次。
+                # 金色/高光名字在 160 下可能只剩偏旁，180 反而完整。
+                raw = self._champ_frames.get(res.tag)
+                if raw is not None:
+                    alt = self.ocr.recognize(prepare_champ_frame(raw, 180.0))
+                    for line in alt.lines:
+                        key = line.text.strip().replace(" ", "")
+                        if 2 <= len(key) <= 12:
+                            cid = self._match_champ_text(key)
+                            if cid and cid not in found:
+                                found.append(cid)
             self._offer_slots[slot] = found
             self._offer_empty[slot] = 0
             self._publish_offer_slots()

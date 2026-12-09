@@ -153,8 +153,11 @@ class ChampSelectOverlay(OverlayWindow):
             with open(paths.log_path(), "a", encoding="utf-8") as f:
                 f.write(
                     f"[champ-state] champ={int(st.get('champion_id') or 0)} "
+                    f"locked={int(bool(st.get('pick_locked')))} "
                     f"bench={len(st.get('bench') or [])} "
                     f"offers={len(st.get('offer_ids') or [])} "
+                    f"bench_ids={list(st.get('bench') or [])[:8]} "
+                    f"offer_ids={list(st.get('offer_ids') or [])[:8]} "
                     f"players={len(players or [])}\n"
                 )
         except Exception:  # noqa: BLE001
@@ -176,10 +179,10 @@ class ChampSelectOverlay(OverlayWindow):
                     seen_ids.add(cid)
                     bench.append(c)
         else:
-            # 未选英雄时优先用客户端返回的可选英雄（pickable/bench），
-            # 卡面 OCR 只在客户端没给数据时兜底；旧逻辑优先 OCR，
-            # OCR 只读到 1 张时会把另外两张可选英雄整个丢掉。
-            bench = client_bench if client_bench else offer_bench
+            # 未选英雄时以卡面 OCR 的三张大卡为准（现在按左/中/右槽位 + 双阈值识别）；
+            # 客户端 bench/pickable 可能是备战席/重随池，包含卡面没有的英雄，
+            # 只在 OCR 完全没读到任何一张时兜底。
+            bench = offer_bench if offer_bench else client_bench
         if not bench and my and getattr(self, "_last_bench", None):
             # 鼠标经过卡面/OCR 单帧空读：短暂沿用上一组候选，避免推荐框闪一下消失
             if time.monotonic() - getattr(self, "_last_bench_ts", 0.0) < 1.2:
