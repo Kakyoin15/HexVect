@@ -558,6 +558,69 @@ def check_offer_slot_hysteresis() -> None:
     assert obj.st.offer_ids == [1], obj.st.offer_ids
 
 
+def check_counter_items() -> None:
+    """针对敌方阵容的重伤/护甲/破盾要按英雄定位给出，且坦克不出巨蛇之牙。"""
+    from app.services.counter_items import (
+        ITEM_MORELLO,
+        ITEM_MORTAL_REMINDER,
+        ITEM_RANDUIN,
+        ITEM_SERPENT,
+        ITEM_SHADOWFLAME,
+        ITEM_THORNMAIL,
+        counter_items,
+    )
+    from app.services.dataset import get_dataset
+
+    ds = get_dataset()
+    by_name = {c["name"]: c for c in ds.champions}
+    ashe = by_name["艾希"]
+    annie = by_name["安妮"]
+    ornn = by_name["奥恩"]
+
+    def ids(items):
+        return {int(x["id"]) for x in items}
+
+    healers = [50, 16, 223]      # 斯维因 / 索拉卡 / 塔姆
+    shields = [157, 43, 147]     # 亚索 / 卡尔玛 / 萨勒芬妮
+    full_ad = [157, 238, 86, 122, 119]
+
+    items, _ = counter_items(ds, ashe, healers, [])
+    assert ITEM_MORTAL_REMINDER in ids(items), items
+    items, _ = counter_items(ds, annie, healers, [])
+    assert ITEM_MORELLO in ids(items), items
+    items, _ = counter_items(ds, ornn, healers, [])
+    assert ITEM_THORNMAIL in ids(items), items
+
+    items, _ = counter_items(ds, ashe, shields, [])
+    assert ITEM_SERPENT in ids(items), items
+    items, _ = counter_items(ds, annie, shields, [])
+    assert ITEM_SHADOWFLAME in ids(items), items
+    items, _ = counter_items(ds, annie, shields, [1206])  # 魔法转物理
+    assert ITEM_SERPENT in ids(items), items
+    items, _ = counter_items(ds, ornn, shields, [])
+    assert ITEM_SERPENT not in ids(items), items
+
+    items, _ = counter_items(ds, ornn, full_ad, [])
+    assert ITEM_RANDUIN in ids(items), items
+
+
+def check_premade_inference() -> None:
+    from app.services.premade import infer_premade_groups
+
+    histories = {
+        1: {"a", "b", "c"},
+        2: {"a", "b"},
+        3: {"a", "b"},
+        4: {"c"},
+        5: {"d", "e"},
+        6: {"d", "e"},
+    }
+    groups = infer_premade_groups(histories, exclude={1})
+    assert [2, 3] in groups, groups
+    assert [5, 6] in groups, groups
+    assert not infer_premade_groups({1: {"a"}, 2: {"a"}}), "one shared game is not enough"
+
+
 def check_ocr_tag_priority() -> None:
     """海克斯卡必须排在商店大图前面，否则卡出现时会被商店 OCR 压后。"""
     from app.services.ocr import OcrWorker
@@ -695,8 +758,15 @@ def check_shop_groups_and_synergy() -> None:
     # 所有核心装备只能属于一个分组，不能在两个组里重复出现
     ids = [int(it.get("id") or 0) for g in builds.get("core_groups") or [] for it in g.get("items") or []]
     assert len(ids) == len(set(ids)), "core item duplicated across groups"
-    synergy = builds.get("synergy") or []
-    assert synergy, "synergy tab is empty before picking augments"
+    # 没选海克斯时不能拿“全英雄通用联动”硬凑联动页
+    assert not (builds.get("synergy") or []), "no picked augment -> no fake synergy"
+    # 选一个与该英雄有 itemLinks 的海克斯，联动页必须只显示与它相关的装备
+    links = ds.detail(10).get("itemLinks") or []
+    aug_ids = [int(l.get("aug") or 0) for l in links if l.get("aug")]
+    assert aug_ids, "dataset has no itemLinks for champion 10"
+    synergy_builds = rec.item_builds(PickState(champion_id=10, stage=2, picked=[aug_ids[0]]))
+    synergy = synergy_builds.get("synergy") or []
+    assert synergy, "picked augment synergy is empty"
     assert all(r.get("sub", "").startswith("联动") for r in synergy), [r.get("sub") for r in synergy]
     sids = [int(r.get("id") or 0) for r in synergy]
     assert len(sids) == len(set(sids)), "synergy item duplicated"
@@ -807,6 +877,8 @@ def main() -> int:
     check_bench_accepts_int_list()
     check_champ_offer_title_ratio()
     check_offer_slot_hysteresis()
+    check_counter_items()
+    check_premade_inference()
     check_augment_slots_ok()
     check_screen_downscale()
     check_lite_mode_threshold()

@@ -12,10 +12,10 @@ from ...core.theme import RARITY_CN, RARITY_COLORS, wr_color
 from ...services.dataset import get_dataset
 from ...services.session import GameSession
 from ..icons import get_icons
-from ..widgets import AugIcon, Avatar, Chip, HLine, Label, T, clear_layout, fmt_num, fmt_pct
+from ..widgets import AugIcon, Avatar, Chip, HLine, ItemIcon, Label, T, clear_layout, fmt_num, fmt_pct
 from .base import OverlayWindow
 
-TABS = [("core", "核心出装"), ("synergy", "海克斯联动")]
+TABS = [("core", "核心出装"), ("synergy", "海克斯联动"), ("counter", "针对出装")]
 
 
 class ShopOverlay(OverlayWindow):
@@ -166,7 +166,21 @@ class ShopOverlay(OverlayWindow):
         self._rendered_ids = set()
         groups = (self.builds.get("core_groups") or []) if self.tab == "core" else []
         rendered = 0
-        if rows:
+        counter_note = ""
+        if self.tab == "counter":
+            counter_note = str(self.builds.get("counter_note") or "")
+            if counter_note:
+                summary = Label(counter_note, 9, 500, T().text3)
+                summary.setWordWrap(True)
+                self.body_lay.addWidget(summary)
+            for it in rows[:6]:
+                self.body_lay.addWidget(self._counter_row(it))
+                rendered += 1
+            if not rows:
+                self.body_lay.addWidget(
+                    Label("敌方阵容未取到，或当前没有需要针对的出装", 9, 400, T().text3)
+                )
+        elif rows:
             if self.tab == "core" and groups:
                 # 核心出装按流派分组；用户要能一眼看出特效/暴击/穿甲/AP/坦克。
                 for g in groups:
@@ -199,24 +213,50 @@ class ShopOverlay(OverlayWindow):
         note = self.builds.get("transform_note")
         if not note:
             if self.tab == "synergy":
-                if self._picked and rows and all(r.get("from_link") for r in rows):
-                    note = "没有匹配到已选海克斯的装备样本；下面是本英雄整体联动，仅供参考。"
-                elif self._picked and any(r.get("from_link") for r in rows):
-                    note = "已选海克斯的匹配样本不足，未匹配部分用本英雄整体联动补齐。"
+                if self._picked and rows:
+                    note = "已按本局已选海克斯过滤；只展示与该海克斯相关的装备样本。"
                 elif self._picked:
-                    note = "已按本局已选海克斯过滤；条件样本胜率，不是通用核心出装。"
+                    note = "当前已选海克斯没有匹配到装备样本，不拿通用联动硬凑。"
                 else:
-                    note = "本英雄整体联动样本；选完海克斯后，这里会按你的选择重新过滤。"
+                    note = "选完海克斯后，这里只显示与已选海克斯相关的装备。"
+            elif self.tab == "counter":
+                note = "根据敌方阵容与已选海克斯；回复/护盾≥2 才针对性推荐。"
             else:
-                note = "按流派分组；条件样本胜率，已过滤打野、竞技场装备。"
+                # 用户要求删除原来“按流派分组；条件样本胜率…”的底部说明
+                note = ""
         self.note.setText(note)
 
         # 以前 fit_content(min_h=屏幕 30%) 会让空页签也撑成大块空白；
         # 现在按实际行数算高度，空联动页保持紧凑。
         sh = self.screen_rect()[3]
         headers = len(groups) if self.tab == "core" and groups else 0
-        extra = 82 + rendered * 34 + headers * 20
+        row_h = 46 if self.tab == "counter" else 34
+        extra = 82 + rendered * row_h + headers * 20 + (24 if counter_note else 0)
         self.setFixedHeight(min(int(sh * 0.86), max(170, extra)))
+
+    def _counter_row(self, it: Dict[str, Any]) -> QWidget:
+        w = QWidget()
+        w.setMinimumHeight(44)
+        lay = QHBoxLayout(w)
+        lay.setContentsMargins(0, 2, 0, 2)
+        lay.setSpacing(8)
+        iid = int(it.get("id") or 0)
+        icon = ItemIcon(32)
+        icon.set(self.icons.item(iid, 64), str(iid))
+        lay.addWidget(icon)
+        col = QVBoxLayout()
+        col.setSpacing(1)
+        name = Label(it.get("name") or f"装备 {iid}", 11, 500, T().text)
+        name.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        col.addWidget(name)
+        reason = Label(it.get("reason") or "", 8, 400, T().text3)
+        reason.setWordWrap(True)
+        col.addWidget(reason)
+        lay.addLayout(col, 1)
+        cat = Chip(it.get("category") or "针对", T().accent, T().accent_soft, size=8)
+        cat.setFixedHeight(20)
+        lay.addWidget(cat)
+        return w
 
     def _group_header(self, title: str, count: int) -> QWidget:
         w = QWidget()

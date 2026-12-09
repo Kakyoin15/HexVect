@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import os
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
@@ -66,6 +67,7 @@ class SessionState:
     bench: List[int] = field(default_factory=list)
     my_team: List[Dict[str, Any]] = field(default_factory=list)
     their_team: List[int] = field(default_factory=list)
+    premade_groups: List[List[int]] = field(default_factory=list)
     party: List[int] = field(default_factory=list)
     timer: Optional[float] = None
     game_rect: Optional[Tuple[int, int, int, int]] = None
@@ -92,7 +94,7 @@ class SessionState:
             "phase": self.phase, "connected": self.connected, "window_focused": self.window_focused,
             "summoner": self.summoner,
             "champion_id": self.champion_id, "pick_locked": self.pick_locked,
-            "bench": self.bench, "my_team": self.my_team,
+            "bench": self.bench, "my_team": self.my_team, "premade_groups": self.premade_groups,
             "their_team": self.their_team, "party": self.party, "timer": self.timer,
             "game_rect": self.game_rect, "fullscreen": self.fullscreen, "stage": self.stage,
             "candidates": self.candidates, "picked": self.picked, "pending_pick": self.pending_pick,
@@ -197,6 +199,7 @@ class GameSession(QObject):
         self._augment_confident = False
         self._augment_raw_frame = None
         self._augment_raw_ts = 0.0
+        self._last_augment_rearm = 0.0
         self._champ_frames: Dict[str, np.ndarray] = {}
         self._champ_threshold: Dict[str, float] = {}
         self._offer_slots: Dict[str, List[int]] = {}
@@ -208,6 +211,9 @@ class GameSession(QObject):
         self._offer_stable_hits = 0
         self._last_champ_probe = 0.0
         self._last_pickable: tuple = ()
+        self._premade_session = ""
+        self._premade_thread: Optional[Any] = None
+        self._premade_cache: Dict[int, tuple] = {}
         self._summoner_names: Dict[int, str] = {}
         self._stable_key: tuple = ()
         self._stable_hits = 0
@@ -351,8 +357,10 @@ class GameSession(QObject):
                 continue
             budget -= 1
             name = ""
+            puuid = ""
             try:
                 v = self.client.summoner_by_id(sid) or {}
+                puuid = str(v.get("puuid") or "")
                 if v.get("gameName") and v.get("tagLine"):
                     name = f"{v['gameName']}#{v['tagLine']}"
                 else:
@@ -361,6 +369,80 @@ class GameSession(QObject):
                 name = ""
             self._summoner_names[sid] = name
             p["name"] = name
+            if puuid:
+                p["puuid"] = puuid
+
+    def _maybe_start_premade(self, session_id: str) -> None:
+        """一次选人只启动一次后台战绩比对，避免阻塞 LCU 轮询/UI。"""
+        if not session_id or session_id == self._premade_session or not self.client:
+            return
+        self._premade_session = session_id
+        self.st.premade_groups = []
+        own = {int(x) for x in (self.st.party or []) if x}
+        local = next(
+            (int(p.get("summoner_id") or 0) for p in self.st.my_team if p.get("is_local")), 0
+        )
+        members = []
+        for p in self.st.my_team:
+            if p.get("is_local"):
+                continue
+            sid = int(p.get("summoner_id") or 0)
+            if not sid or sid in own:
+                continue
+            members.append((sid, str(p.get("puuid") or "")))
+        if len(members) < 2:
+            return
+        self._premade_thread = threading.Thread(
+            target=self._premade_worker,
+            args=(session_id, members, own, local),
+            name="premade-detect",
+            daemon=True,
+        )
+        self._premade_thread.start()
+
+    def _premade_worker(self, session_id: str, members, own, local: int) -> None:
+        try:
+            client = lcu.LcuClient(self.client.port, self.client.token) if self.client else None
+        except Exception:  # noqa: BLE001
+            return
+        if client is None:
+            return
+        histories: Dict[int, set] = {}
+        for sid, puuid in members:
+            try:
+                if not puuid:
+                    s = client.summoner_by_id(sid) or {}
+                    puuid = str(s.get("puuid") or "")
+                if not puuid:
+                    continue
+                cached = self._premade_cache.get(sid)
+                if cached and time.time() - cached[0] < 600:
+                    games = set(cached[1])
+                else:
+                    games = {
+                        str(g.get("gameId"))
+                        for g in client.player_matches(puuid, 10)
+                        if g.get("gameId")
+                    }
+                    self._premade_cache[sid] = (time.time(), games)
+                histories[sid] = games
+            except Exception:  # noqa: BLE001
+                continue
+        from .premade import infer_premade_groups
+
+        exclude = set(own)
+        if local:
+            exclude.add(int(local))
+        groups = infer_premade_groups(histories, exclude=exclude)
+        if session_id == self._premade_session:
+            self.st.premade_groups = groups
+            if groups:
+                self.log.emit(
+                    "info",
+                    "检测到开黑分组："
+                    + " / ".join(",".join(str(x) for x in g) for g in groups),
+                )
+            self._emit()
 
     def _poll_lcu(self) -> None:
         if not self.client:
@@ -454,6 +536,7 @@ class GameSession(QObject):
                     self.st.bench = []
                     self.st.offer_ids = []
                     self.st.my_team = []
+                    self.st.premade_groups = []
                     self.st.their_team = []
                     self.st.timer = 0
                     self.st.picked = []
@@ -467,17 +550,20 @@ class GameSession(QObject):
                 self.st.my_team = parsed["my_team"]
                 self.st.their_team = parsed["their_team"]
                 self.st.timer = parsed["timer"]
+                self._maybe_start_premade(sid)
         elif phase in ("InProgress", "GameStart", "Reconnect"):
             # 已经离开选人界面：候选/备战席不应继续留在状态里（保留 champion_id 给海克斯用）
             self.st.bench = []
             self.st.offer_ids = []
             self.st.timer = 0
             self.st.pick_locked = False
+            self.st.premade_groups = []
         elif phase in ("EndOfGame", "PreEndOfGame", "WaitingForStats"):
             self.st.bench = []
             self.st.offer_ids = []
             self.st.timer = 0
             self.st.pick_locked = False
+            self.st.premade_groups = []
             self._capture_game()
             self._maybe_honor()
 
@@ -1532,6 +1618,17 @@ class GameSession(QObject):
             self._empty_since = 0.0
             self.log.emit("warn", "1.5 秒没有新的海克斯候选，按本轮已选完处理")
             self._emit(force=True)
+        # 海克斯识别自愈：长时间没有候选时，重置该区域的门控/节流，
+        # 强制下一帧重新截图 OCR。避免一次异常后“海克斯推荐再也不出现”。
+        if (
+            getattr(self.st, "phase", "") in ("InProgress", "Reconnect")
+            and self.s.overlay.augments
+            and not self.st.candidates
+            and now - getattr(self, "_last_augment_rearm", 0.0) > 3.0
+        ):
+            self._last_augment_rearm = now
+            self._last_ocr.pop("augments", None)
+            self._gates.pop("augments", None)
         perf = self.s.perf()
         interval = perf["ocr_interval_ms"] / 1000.0
         # 海克斯卡只出现几秒，balanced/high 档位下：

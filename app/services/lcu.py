@@ -565,6 +565,7 @@ def parse_champ_select(session: Dict[str, Any]) -> Dict[str, Any]:
                 "cell": p.get("cellId"),
                 "champion": picks.get(p.get("cellId")) or int(p.get("championId") or 0),
                 "summoner_id": p.get("summonerId"),
+                "puuid": p.get("puuid") or p.get("summonerPuuid") or "",
                 "name": (
                     p.get("summonerName")
                     or p.get("displayName")

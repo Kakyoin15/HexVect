@@ -357,7 +357,7 @@ class HudManager(QObject):
             sid = p.get("summoner_id")
             premade = party.index(sid) if sid in party else None
             name = p.get("name") or "队友数据加载中…"
-            rows.append({"name": name, "premade": premade, "wr": None})
+            rows.append({"name": name, "premade": premade, "wr": None, "summoner_id": sid})
         return rows
 
     def _refresh_shop(self, st: Dict[str, Any]) -> None:
@@ -365,6 +365,7 @@ class HudManager(QObject):
             int(st.get("champion_id") or 0),
             int(st.get("stage") or 1),
             tuple(st.get("picked") or []),
+            tuple(st.get("their_team") or []),
             bool(st.get("transformed")),
         )
         # 以前每 0.5 秒重算一次出装并清空重建列表，商店面板一直轻微闪。
@@ -378,6 +379,17 @@ class HudManager(QObject):
             picked=list(st.get("picked") or []),
         )
         builds = self.rec.item_builds(state)
+        try:
+            from ...services.counter_items import counter_items
+
+            counter, counter_note = counter_items(
+                self.ds, champ, st.get("their_team") or [], state.picked
+            )
+            builds["counter"] = counter
+            builds["counter_note"] = counter_note
+        except Exception:  # noqa: BLE001
+            builds["counter"] = []
+            builds["counter_note"] = "针对出装计算失败"
         picked = [self.ds.aug(a) for a in state.picked if self.ds.aug(a)]
         self.shop.set_builds(builds, champ, picked)  # type: ignore[arg-type]
 

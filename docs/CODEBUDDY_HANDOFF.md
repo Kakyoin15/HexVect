@@ -1,13 +1,13 @@
 # Codebuddy 接手说明
 
-最后更新：2026-12-09 · 当前版本：**1.1.6**
+最后更新：2026-12-09 · 当前版本：**1.1.7**
 
 ## 0. 最重要的事
 
 - **项目根目录是 `E:\HaiDouAssistant`**，不是 WorkBuddy 的 space 目录
   （`C:\Users\86130\WorkBuddy\spaces\2026_12_01_14-29-25` 只是会话工作区，不是源码）。
-- 版本号在 `app/core/paths.py` 的 `VERSION`，当前为 `1.1.6`。
-- 项目已建立 git：基线提交 `6bf8e02`，回退标签 `v1.0.105`、`v1.1.0`、`v1.1.1`、`v1.1.2`、`v1.1.3`、`v1.1.4`、`v1.1.5`。改代码前先确认 `git status` 干净；出问题用 `git diff` / `git checkout v1.0.105` 回退。
+- 版本号在 `app/core/paths.py` 的 `VERSION`，当前为 `1.1.7`。
+- 项目已建立 git：基线提交 `6bf8e02`，回退标签 `v1.0.105`、`v1.1.0` … `v1.1.6`。改代码前先确认 `git status` 干净；出问题用 `git diff` / `git checkout v1.0.105` 回退。
 - **不要删除**：
   - `%APPDATA%\HexVect\`：用户设置、战绩、日志、截图。
   - `release/`、`dist/`：给用户的分发包。
@@ -85,6 +85,29 @@ python app/tools/build_dataset.py
   - 重识别 0.4s，balanced/quality 下 InGame 轮询约 100ms。
 - 用一张 2560×1440 的真实三选一截图测试，3 张名字全部识别正确。
 - 回归新增“描述行不能生成候选”断言。
+
+### 1.1.7（已完成）
+
+- 商店「针对出装」：
+  - `app/services/counter_items.py`：敌方回复 ≥2 / 护盾 ≥2 / AD ≥4 / AP ≥4 时按定位推荐装备；
+  - ADC 凡性的提醒、AP 莫雷洛秘典、战士刺客炼金朋克链锯剑、坦克荆棘之甲；
+  - 纯 AD 补兰顿/冰霜/死亡之舞/守护天使/中娅；纯 AP 补振奋/自然之力/玛莫/女妖；
+  - 护盾：AD 巨蛇之牙、AP 影焰；AP 只有「魔法转物理」才出巨蛇之牙，坦克不出巨蛇之牙；
+  - 商店新增第三个页签「针对出装」，显示敌方阵容摘要和每件装备的理由。
+- 海克斯联动：
+  - `Recommender.item_builds` 不再在没选海克斯时用全英雄 itemLinks 硬凑；
+  - 有已选海克斯时只补与该海克斯直接关联的 itemLinks；
+  - 删除核心页底部「按流派分组；条件样本胜率…」说明。
+- 队友开黑：
+  - `app/services/premade.py`：最近 10 局共同 gameId ≥2 判为同组；
+  - `GameSession._maybe_start_premade` 在选人阶段用后台线程取每名队友最近战绩，缓存 10 分钟；
+  - 选人浮层把同组队友用金框圈起并标注「开黑 · N 人」。
+- 稳定性：`_tick` 在 InProgress 且无候选时每 3 秒重置 augments 的门控/节流，强制重识别，避免“推荐再也不出现”。
+- 回归新增：针对出装（重伤/护甲/破盾/坦克不出巨蛇）、开黑分组。
+- 用艾希 × 回复/护盾阵容、三人开黑状态分别渲染验证。
+- 交付：`release/HexVect_Windows_v1.1.7.zip`（SHA256 `B5921340C00DD7E13546D14AF77E0CC279FCDEC410CB9FD4F49D6EFC1022AB4A`）；
+  目录版 `release/HexVect_Windows_1.1.7/HexVect/`，开发态 `dist/HexVect/`。
+- 回退点：git 标签 `v1.1.6`、`v1.1.5`、`v1.1.4`、`v1.1.3`、`v1.1.2`、`v1.1.1`、`v1.1.0`、`v1.0.105`；对应目录版和 zip 均保留。
 
 ### 1.1.6（已完成）
 
@@ -270,7 +293,7 @@ E:\HaiDouAssistant
 不解析封包、不改客户端文件、不做反作弊对抗。不要删除用户数据目录
 %APPDATA%\HexVect，也不要直接删除 dist/release/_stale_builds。
 
-当前版本 1.1.6，当前任务是：
+当前版本 1.1.7，当前任务是：
 【在这里写你要它做的事】
 
 工作流程：

@@ -142,6 +142,7 @@ class ChampSelectOverlay(OverlayWindow):
             bool(st.get("pick_locked")),
             tuple(sorted({int(x or 0) for x in (st.get("bench") or [])})),
             tuple(sorted({int(x or 0) for x in (st.get("offer_ids") or [])})),
+            tuple(tuple(sorted(int(x) for x in g)) for g in (st.get("premade_groups") or [])),
             tuple((p.get("name"), p.get("wr"), p.get("premade")) for p in (players or [])),
         )
         if render_key == getattr(self, "_render_key", None):
@@ -307,23 +308,50 @@ class ChampSelectOverlay(OverlayWindow):
         self.team_head.setVisible(has_team)
         self.team_box.setVisible(has_team)
         if has_team:
+            groups = [
+                {int(x) for x in g}
+                for g in (st.get("premade_groups") or [])
+                if g
+            ]
+            used: set = set()
+
+            def add_row(p: Dict[str, Any]) -> None:
+                sid = int(p.get("summoner_id") or 0)
+                if sid and sid in used:
+                    return
+                if sid:
+                    used.add(sid)
+                self.team_lay.addWidget(self._team_row(p))
+
             for p in rows[:4]:
-                row = QWidget()
-                rl = QHBoxLayout(row)
-                rl.setContentsMargins(2, 2, 2, 2)
-                rl.setSpacing(6)
-                dot = QWidget()
-                dot.setFixedSize(4, 14)
-                color = PREPADE_COLORS[p["premade"] % 4] if p.get("premade") is not None else (T().line2)
-                dot.setStyleSheet(f"background: {color}; border-radius: 2px;")
-                rl.addWidget(dot)
-                nm = Label(p.get("name") or "-", 9, 500, T().text2)
-                nm.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-                rl.addWidget(nm, 1)
-                wr = p.get("wr")
-                rl.addWidget(Label(fmt_pct(wr, 1) if wr is not None else "—", 9, 600,
-                                   _wr_font(wr) if wr is not None else T().text3, numeric=True))
-                self.team_lay.addWidget(row)
+                sid = int(p.get("summoner_id") or 0)
+                grp = next((g for g in groups if sid and sid in g and len(g) >= 2), None)
+                if grp and not (grp & used):
+                    # 近期战绩共同出现 >=2 局的队友：明显金框 + “开黑”标题
+                    box = QWidget()
+                    box.setObjectName("PremadeGroup")
+                    box.setStyleSheet(
+                        "QWidget#PremadeGroup { border: 1px solid #E7B04A; border-radius: 8px;"
+                        " background: rgba(231,176,74,0.08); }"
+                    )
+                    bl = QVBoxLayout(box)
+                    bl.setContentsMargins(4, 3, 4, 3)
+                    bl.setSpacing(0)
+                    head = QHBoxLayout()
+                    head.setContentsMargins(2, 0, 2, 2)
+                    head.setSpacing(4)
+                    head.addWidget(Label("开黑", 9, 700, "#E7B04A"))
+                    head.addWidget(Label(f"{len(grp)} 人", 8, 400, T().text3))
+                    head.addStretch(1)
+                    bl.addLayout(head)
+                    for q in rows[:4]:
+                        qsid = int(q.get("summoner_id") or 0)
+                        if qsid in grp and qsid not in used:
+                            used.add(qsid)
+                            bl.addWidget(self._team_row(q))
+                    self.team_lay.addWidget(box)
+                elif sid not in used:
+                    add_row(p)
 
         self._refit()
 
@@ -353,6 +381,24 @@ class ChampSelectOverlay(OverlayWindow):
         w = int(sw * 0.205 * self.s.overlay.scale / 100)
         if w > 0 and (self.minimumWidth() != w or self.maximumWidth() != w):
             self.setFixedWidth(w)
+
+    def _team_row(self, p: Dict[str, Any]) -> QWidget:
+        row = QWidget()
+        rl = QHBoxLayout(row)
+        rl.setContentsMargins(2, 2, 2, 2)
+        rl.setSpacing(6)
+        dot = QWidget()
+        dot.setFixedSize(4, 14)
+        color = PREPADE_COLORS[p["premade"] % 4] if p.get("premade") is not None else T().line2
+        dot.setStyleSheet(f"background: {color}; border-radius: 2px;")
+        rl.addWidget(dot)
+        nm = Label(p.get("name") or "-", 9, 500, T().text2)
+        nm.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        rl.addWidget(nm, 1)
+        wr = p.get("wr")
+        rl.addWidget(Label(fmt_pct(wr, 1) if wr is not None else "—", 9, 600,
+                           _wr_font(wr) if wr is not None else T().text3, numeric=True))
+        return row
 
     def _refit(self) -> None:
         """候选/队友异步到达后重新撑开，避免停在“折叠”高度。"""

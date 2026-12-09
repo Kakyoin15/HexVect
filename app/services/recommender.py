@@ -443,34 +443,18 @@ class Recommender:
             names = [n for n in names if n]
             if names:
                 r["sub"] = "联动「" + " / ".join(names[:2]) + "」"
-        # 没有装备-海克斯映射时，直接用英雄数据里的高胜率双海克斯组合填充联动页
-        if not synergy and state.picked:
-            pair_rows = []
-            for pr in (detail.get("pairs") or []):
-                ids = [int(x) for x in (pr.get("a") or [])]
-                if len(ids) < 2:
-                    continue
-                if state.picked and not (set(ids) & set(state.picked)):
-                    continue
-                names = [((ds.aug(i) or {}).get("name") or str(i)) for i in ids[:2]]
-                pair_rows.append({
-                    "id": ids[0], "augment_id": ids[0],
-                    "name": " + ".join(names),
-                    "wr": pr.get("wr"), "pr": pr.get("pr"), "n": int(pr.get("n") or 0),
-                    "delta": None, "stat": True, "kind": "augment",
-                })
-            pair_rows.sort(key=lambda r: (r.get("wr") or 0), reverse=True)
-            synergy = pair_rows[:6]
-
-        # 已选海克斯的匹配可能只有 1-2 件；不足 3 件时用英雄自己的 itemLinks
-        # 补齐「装备 + 联动海克斯」预览，避免联动页看起来像没反应。
-        if len(synergy) < 3:
+        # 已选海克斯的匹配可能只有 1-2 件；只在有已选海克斯时用
+        # 与该海克斯直接关联的 itemLinks 补齐，不能拿全英雄通用联动硬凑。
+        picked_set = set(int(x) for x in (state.picked or []))
+        if len(synergy) < 3 and picked_set:
             link_rows = []
             for link in (detail.get("itemLinks") or []):
                 try:
                     iid = int(link.get("item") or 0)
                     aid = int(link.get("aug") or 0)
                 except Exception:  # noqa: BLE001
+                    continue
+                if aid not in picked_set:
                     continue
                 item = ds.item(iid)
                 aug = ds.aug(aid)
