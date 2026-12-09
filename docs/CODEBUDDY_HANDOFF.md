@@ -1,13 +1,13 @@
 # Codebuddy 接手说明
 
-最后更新：2026-12-08 · 当前版本：**1.1.0**
+最后更新：2026-12-08 · 当前版本：**1.1.1**
 
 ## 0. 最重要的事
 
 - **项目根目录是 `E:\HaiDouAssistant`**，不是 WorkBuddy 的 space 目录
   （`C:\Users\86130\WorkBuddy\spaces\2026_12_01_14-29-25` 只是会话工作区，不是源码）。
-- 版本号在 `app/core/paths.py` 的 `VERSION`，当前为 `1.1.0`。
-- 项目已建立 git：基线提交 `6bf8e02`，回退标签 `v1.0.105`。改代码前先确认 `git status` 干净；出问题用 `git diff` / `git checkout v1.0.105` 回退。
+- 版本号在 `app/core/paths.py` 的 `VERSION`，当前为 `1.1.1`。
+- 项目已建立 git：基线提交 `6bf8e02`，回退标签 `v1.0.105`、`v1.1.0`。改代码前先确认 `git status` 干净；出问题用 `git diff` / `git checkout v1.0.105` 回退。
 - **不要删除**：
   - `%APPDATA%\HexVect\`：用户设置、战绩、日志、截图。
   - `release/`、`dist/`：给用户的分发包。
@@ -85,6 +85,22 @@ python app/tools/build_dataset.py
   - 重识别 0.4s，balanced/quality 下 InGame 轮询约 100ms。
 - 用一张 2560×1440 的真实三选一截图测试，3 张名字全部识别正确。
 - 回归新增“描述行不能生成候选”断言。
+
+### 1.1.1（已完成）
+
+- 修复「打开商店后装备推荐浮层不弹」：
+  - `overlay_policy.py` 不再用 `augment_visible` 单独阻断商店（候选本身已由 `candidates` 阻断）；1.1.0 开始真实置位后，一个滞留的 True 会把商店永久压住；
+  - 商店 OCR 改为先认「所有物品/全部物品/配装方案/可合成」等页签，再判断「海克斯/强化」；部分客户端商店自带“海克斯”页签，旧顺序会立刻把商店判成关闭；
+  - 商店开着时海克斯识别必须连续两帧一致，只有三张卡落在标准列位（0.29/0.50/0.71）才允许单帧发布，避免商店格子误认顶掉商店浮层。
+- 低配机优化：
+  - `≤12` 逻辑线程或用户选「低配优先」时进入低配识别模式：海克斯 100ms、商店 0.7s 轮询；
+  - 低配下海克斯截图 0.9（实测 1440p 仍 3/3，OCR 约 25ms→12ms），商店截图最低 0.8；
+  - 修正 `capture_scale` 在无 cv2/打包态下对 0.7、0.9 实际不生效的问题；选人阶段保持原分辨率；
+  - WinRT OCR 复用线程内 asyncio loop，减少每帧 new/close 开销。
+- 回归新增：商店页签优先于“海克斯”、`augment_visible` 不阻断商店、标准列位判断、无 cv2 降采样、低配阈值。
+- 交付：`release/HexVect_Windows_v1.1.1.zip`（SHA256 `6640A60E7A1331F52630B8FA028155DAC471A6E37BCEE086AEAD63495AFF7F45`）；
+  目录版 `release/HexVect_Windows_1.1.1/HexVect/`，开发态 `dist/HexVect/`。
+- 回退点：git 标签 `v1.1.0`、`v1.0.105`；1.1.0/1.0.105 的目录版和 zip 均保留。
 
 ### 1.1.0（已完成）
 
@@ -169,7 +185,7 @@ E:\HaiDouAssistant
 不解析封包、不改客户端文件、不做反作弊对抗。不要删除用户数据目录
 %APPDATA%\HexVect，也不要直接删除 dist/release/_stale_builds。
 
-当前版本 1.0.105，当前任务是：
+当前版本 1.1.1，当前任务是：
 【在这里写你要它做的事】
 
 工作流程：
@@ -186,7 +202,7 @@ E:\HaiDouAssistant
 
 - [ ] Codebuddy 打开的是 `E:\HaiDouAssistant`。
 - [ ] 已确认 `python build/check_regressions.py` 通过。
-- [ ] 已确认当前版本号 `1.0.105`。
+- [ ] 已确认当前版本号 `1.1.1`。
 - [ ] 已说明哪些目录不能删。
 - [ ] 已提供最近一次问题截图/日志。
 - [ ] 已说明当前任务和验收标准。

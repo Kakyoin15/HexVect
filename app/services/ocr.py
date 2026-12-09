@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import re
 import threading
 import time
@@ -129,6 +130,9 @@ class WinRtBackend:
         if self.engine is None:
             raise RuntimeError("系统未安装中文 OCR 语言包")
         self._lock = threading.Lock()
+        # 每个线程复用自己的 asyncio loop：旧实现每次识别都 new/close 一个 loop，
+        # 在低配机上每帧多 1~2ms；WinRT 的 loop 是线程亲和的，所以用 thread-local。
+        self._local = threading.local()
 
     def recognize(self, img: np.ndarray) -> List[Line]:
         from winrt.windows.graphics.imaging import BitmapAlphaMode, BitmapPixelFormat, SoftwareBitmap
@@ -146,14 +150,12 @@ class WinRtBackend:
         sb = SoftwareBitmap.create_copy_from_buffer(
             dw.detach_buffer(), BitmapPixelFormat.BGRA8, w, h, BitmapAlphaMode.PREMULTIPLIED
         )
-        import asyncio
-
         with self._lock:
-            loop = asyncio.new_event_loop()
-            try:
-                res = loop.run_until_complete(self.engine.recognize_async(sb))
-            finally:
-                loop.close()
+            loop = getattr(self._local, "loop", None)
+            if loop is None or loop.is_closed():
+                loop = asyncio.new_event_loop()
+                self._local.loop = loop
+            res = loop.run_until_complete(self.engine.recognize_async(sb))
         out: List[Line] = []
         for line in res.lines:
             # WinRT 的中文行会被拆成多个 word，旧实现只取 words[0] 的矩形，

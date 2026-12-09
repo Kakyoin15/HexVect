@@ -29,14 +29,13 @@ def plan_overlays(
 
     硬规则：
     - 商店只在 InProgress + 商店 UI 稳定打开时显示；
-    - 有海克斯候选、待确认选择、海克斯浮层时绝不显示商店；
+    - 有海克斯候选、待确认选择时绝不显示商店；
     - 选人 / 结算阶段绝不显示商店；
     - 海克斯优先级高于商店，二者永远不会同时为真。
     """
     phase = str(st.get("phase") or "")
     connected = bool(st.get("connected"))
     candidates = bool(st.get("candidates"))
-    augment_visible = bool(st.get("augment_visible"))
 
     post = bool(
         getattr(overlay, "post_game", False)
@@ -65,14 +64,14 @@ def plan_overlays(
         and shop_ready
         and not augments
         and not candidates
-        and not augment_visible
         and not champ
         and not post
     )
 
     # 互斥兜底：除商店外的任何界面，都不允许商店浮层残留。
-    # pending_pick 只表示“刚选完、等确认”，此时海克斯卡已经消失，商店可以正常出现；
-    # 旧逻辑把它当成永久海克斯界面，会把商店永久压住。
+    # 不再用 augment_visible 当商店阻断：它只是“候选卡出现”的派生状态，
+    # 而候选本身已经由 candidates 挡住商店；旧写法会让一个滞留的 True
+    # 把商店永久压住（1.1.0 开启真实置位后暴露）。
     if augments or champ or post:
         shop = False
     return OverlayPlan(champ=champ, augments=augments, shop=shop, post=post)

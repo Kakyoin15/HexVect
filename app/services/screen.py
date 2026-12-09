@@ -110,17 +110,35 @@ class ScreenCapture:
             return None
         s = self.scale if scale is None else max(0.3, min(1.0, scale))
         if s < 0.99:
-            try:
-                import cv2
-
-                arr = cv2.resize(arr, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
-            except Exception:  # noqa: BLE001
-                arr = arr[:: max(1, int(1 / s)), :: max(1, int(1 / s))]
+            arr = self._downscale(arr, s)
         return arr
 
-    def grab_region(self, region: Region, screen: Optional[Tuple[int, int, int, int]] = None) -> Optional[np.ndarray]:
+    @staticmethod
+    def _downscale(arr: np.ndarray, s: float) -> np.ndarray:
+        h, w = arr.shape[:2]
+        nw, nh = max(4, int(w * s)), max(4, int(h * s))
+        if nw == w and nh == h:
+            return arr
+        try:
+            import cv2
+
+            return cv2.resize(arr, (nw, nh), interpolation=cv2.INTER_AREA)
+        except Exception:  # noqa: BLE001
+            # 打包版排除了 cv2；旧实现用 arr[::step] 对 0.7/0.9 实际是
+            # step=1，等于完全没缩放。这里改成真正的最近邻采样，
+            # 商店大图（约 1400×1150）可少一半以上像素，OCR 明显变快。
+            yi = (np.arange(nh, dtype=np.int32) * (h / nh)).astype(np.int32)
+            xi = (np.arange(nw, dtype=np.int32) * (w / nw)).astype(np.int32)
+            return arr[yi][:, xi].copy()
+
+    def grab_region(
+        self,
+        region: Region,
+        screen: Optional[Tuple[int, int, int, int]] = None,
+        scale: Optional[float] = None,
+    ) -> Optional[np.ndarray]:
         screen = screen or (0, 0, *self.monitor_rect()[2:])
-        return self.grab_rect(region.to_px(screen))
+        return self.grab_rect(region.to_px(screen), scale=scale)
 
     def grab_window(self, rect: Tuple[int, int, int, int]) -> Optional[np.ndarray]:
         return self.grab_rect({"left": rect[0], "top": rect[1], "width": rect[2], "height": rect[3]})

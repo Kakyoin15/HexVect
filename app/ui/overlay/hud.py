@@ -560,11 +560,16 @@ class HudManager(QObject):
     def preview_all(self, suffix: str = "") -> None:
         """截图用：依次显示并抓图。"""
         from ...core import paths
+        from PySide6.QtWidgets import QApplication
 
         out = paths.user_dir() / "shots"
         out.mkdir(exist_ok=True)
         for key in ("champ", "aug", "shop"):
             self.preview(key)
+            # 新加入的卡片/条目要等一次布局才有 geometry；旧实现立刻 grab()，
+            # 商店预览经常抓到空白列表（实际游戏里有内容）。
+            for _ in range(5):
+                QApplication.processEvents()
             for ov in (self._champ, self._aug, self._shop):
                 if ov is not None and ov.isVisible():
                     ov.grab().save(str(out / f"{key}{suffix}.png"))

@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import os
 import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
@@ -101,6 +102,11 @@ class GameSession(QObject):
     def __init__(self, settings: Settings, parent: Optional[QObject] = None) -> None:
         super().__init__(parent)
         self.s = settings
+        # 低配机（4~12 线程的 i3/i5、锐龙 3/5）默认仍选“均衡”，但把无效的
+        # 高频 OCR 降下来：海克斯 100ms、商店 0.7s、商店开着时 1.2s 探测一次。
+        # 用户显式选“低配优先”时同样走这套间隔（低配档本身 280ms 已更慢）。
+        cpu_threads = os.cpu_count() or 8
+        self._lite = GameSession._is_lite(self.s.perf().get("tier", "balanced"), cpu_threads)
         self.ds: Dataset = get_dataset()
         self.rec = Recommender(self.ds)
         self.st = SessionState()
@@ -196,8 +202,21 @@ class GameSession(QObject):
         self._last_eog_id = ""
         self._imported = False
         self.log.emit("info", f"OCR 后端：{self.ocr.backend_name or '不可用'}")
+        self.log.emit(
+            "info",
+            f"识别负载：{'低配模式' if self._lite else '标准模式'}（{os.cpu_count() or '?'} 线程）",
+        )
 
     # ------------------------------------------------------------ 生命周期
+    @staticmethod
+    def _is_lite(tier: str, cpu_threads: int) -> bool:
+        """低配识别模式：用户显式选低配，或机器只有 ≤12 个逻辑线程。
+
+        12 线程覆盖常见的 4C/8T i3、6C/6T 与 6C/12T i5；16 线程以上的机器
+        才走 70ms 高频轮询。想强制省电可在设置里选「低配优先」。
+        """
+        return bool(tier == "low" or int(cpu_threads or 0) <= 12)
+
     def start(self) -> None:
         self._timer.start()
         self._discover()
@@ -781,10 +800,22 @@ class GameSession(QObject):
         for key in regions:
             now = time.time()
             # 商店区域很大（半屏），逐帧 OCR 会明显拉低游戏帧数；
-            # 商店开/关不需要 100ms 级响应，独立节流到约 2 次/秒。
-            if key == "shop" and now - self._last_ocr.get(key, 0) < 0.45:
+            # 商店开/关不需要 100ms 级响应，独立节流。低配机进一步降到约 1.25 次/秒。
+            shop_interval = 0.70 if self._lite else 0.45
+            if key == "shop" and now - self._last_ocr.get(key, 0) < shop_interval:
                 continue
-            frame = self.capture.grab_region(self._regions[key], screen)
+            # 海克斯卡名文字小，标准机保持原分辨率；低配机用 0.9 截图（实测
+            # 1440p 三选一仍能 3/3 读对，OCR 从约 25ms 降到约 12ms），
+            # 不足 3 张时仍会走全图增强兜底。商店页签文字也较大，但为保证
+            # “所有物品/配装方案”可读，最低只降到 0.8（低配档的 0.7 不用于商店）。
+            # 选人阶段不在游戏内，保持原分辨率，避免给选人识别引入新风险。
+            if key == "augments":
+                frame_scale = 0.9 if self._lite else 1.0
+            elif key == "shop":
+                frame_scale = max(0.80, self.capture.scale)
+            else:
+                frame_scale = 1.0
+            frame = self.capture.grab_region(self._regions[key], screen, scale=frame_scale)
             if frame is None:
                 continue
             gate = self._gates.get(key)
@@ -793,12 +824,12 @@ class GameSession(QObject):
                 self._gates[key] = gate
             # 画面静止也要定期重识别：否则识别失败后会一直不重试（表现为「切屏才弹出」）。
             # 海克斯卡是短窗口操作，0.4 秒足够让漏读/动画中的错字快速自愈；
-            # 商店面积大，维持 1 秒一次，避免无谓占用。
-            retry_after = 0.40 if key == "augments" else 1.0
+            # 低配机放到 0.55 秒，少跑一些无意义的重复 OCR。
+            retry_after = (0.55 if self._lite else 0.40) if key == "augments" else 1.0
             if key == "augments" and self.st.shop_open and not self.st.candidates:
                 # 商店开着时商店区域每帧都在变，不能靠画面差分触发；
-                # 低频探测卡名带即可，卡出现最多晚 0.55s，但不会读装备名。
-                retry_after = 0.55
+                # 低频探测卡名带即可。低配机 1.2 秒一次，标准机 0.8 秒一次。
+                retry_after = 1.20 if self._lite else 0.80
                 if now - self._last_ocr.get(key, 0) <= retry_after:
                     continue
             else:
@@ -962,6 +993,18 @@ class GameSession(QObject):
         confident = bool(len(out) >= 3 and scores and min(scores) >= 0.95 and min(confs) >= 0.85)
         return out, pos, confident
 
+    @staticmethod
+    def _augment_slots_ok(pos: Dict[int, Tuple[float, float]]) -> bool:
+        """三张卡是否落在国服标准列位（0.29 / 0.50 / 0.71）附近。
+
+        商店开着时用它判断“这一帧像不像真的三选一”，像的话可以单帧发布；
+        不像则必须连续两帧一致，避免商店格子被误认后立刻关掉商店浮层。
+        """
+        if len(pos) != 3:
+            return False
+        xs = sorted(x for x, _ in pos.values())
+        return all(abs(x - e) <= 0.075 for x, e in zip(xs, (0.29, 0.50, 0.71)))
+
     def _augment_candidates(self, res: OcrResult) -> List[int]:
         out, pos, confident = GameSession._augment_read(self, res)
         self._augment_positions = pos
@@ -1013,11 +1056,6 @@ class GameSession(QObject):
         if res.tag == "shop":
             # 只用商店区域自己的强特征判定。以前把「装备 / 推荐 / 合成」也算商店，
             # 海克斯卡面描述里出现这些词就会误判成商店打开，装备浮层随即盖住海克斯。
-            if any(k in text for k in ("海克斯", "强化")):
-                if self.st.shop_open:
-                    self.st.shop_open = False
-                    self._emit()
-                return
             # 商店页签/搜索框的强特征。OCR 对「所有物品」偶尔会漏字，因此允许
             # “搜索 + 物品/装备/购买”和“购买 + 装备 + 金币”这两组组合。
             strong = (
@@ -1030,12 +1068,23 @@ class GameSession(QObject):
             soft_purchase = (
                 "购买" in text and "装备" in text and ("金币" in text or "商店" in text)
             )
+            # 先认商店页签：部分版本商店里也有「海克斯」筛选/页签，旧实现一看到
+            # 这两个字就立刻把 shop_open 置 False，表现为“开商店不出装备浮层”。
             if any(k in text for k in strong) or soft_search or soft_purchase:
                 self._shop_seen = time.time()
                 if not self.st.shop_open:
                     self.st.shop_open = True
                     self._emit()
-            elif self.st.shop_open and time.time() - getattr(self, "_shop_seen", 0) > 1.1:
+                return
+            # 没有页签强特征时，才把「海克斯/强化」当成卡面文字。
+            # 商店本身也可能有“海克斯”页签：给 1.1 秒宽限，避免单帧 OCR
+            # 只读到页签名就把整个商店关掉（表现为装备浮层不弹/闪没）。
+            if any(k in text for k in ("海克斯", "强化")):
+                if self.st.shop_open and time.time() - getattr(self, "_shop_seen", 0) > 1.1:
+                    self.st.shop_open = False
+                    self._emit()
+                return
+            if self.st.shop_open and time.time() - getattr(self, "_shop_seen", 0) > 1.1:
                 # 0.55 秒太短：OCR 偶尔漏掉一帧页签就会让浮层闪没；
                 # 1.1 秒仍能在商店关闭后及时收起。
                 self.st.shop_open = False
@@ -1085,7 +1134,13 @@ class GameSession(QObject):
             self._last_candidate_seen = time.time()
             self._empty_hits = 0
             self._empty_since = 0.0
-            self._update_candidates(found, immediate=bool(confident))
+            # 商店开着时不用单帧直接采用：必须连续两帧同一组三张卡名，
+            # 避免商店格子/装备名被误认后立刻把商店判成关闭、装备浮层不弹。
+            # 例外：三张卡正好落在标准列位（0.29/0.50/0.71），这类布局可信度足够高。
+            immediate = bool(
+                confident and (not shop_bypass or GameSession._augment_slots_ok(pos))
+            )
+            self._update_candidates(found, immediate=immediate)
             # 只在候选集合真正变化时提示一次，避免每 0.4s 重识别都刷日志。
             if len(found) < 3 and tuple(self.st.candidates) != before:
                 self.log.emit("warn", f"海克斯只识别到 {len(found)} 张，剩余卡位按未识别处理")
@@ -1312,7 +1367,10 @@ class GameSession(QObject):
         #   - 候选已显示后 120ms 足够（点击由全局点击检测处理），降低占用。
         # 低配/自定义档位尊重用户设置，不强行加速。
         if getattr(self.st, "phase", "") in ("InProgress", "Reconnect") and perf.get("tier") in ("balanced", "high"):
-            interval = min(interval, 0.12 if self.st.candidates else 0.07)
+            if self.st.candidates:
+                interval = min(interval, 0.16 if self._lite else 0.12)
+            else:
+                interval = min(interval, 0.10 if self._lite else 0.07)
         if now - self._last_screen >= interval:
             self._last_screen = now
             try:

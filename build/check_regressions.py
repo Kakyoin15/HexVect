@@ -44,7 +44,10 @@ def check_overlay_policy() -> None:
     assert plan("InProgress", shop_open=True, pending_pick=[1, 2, 3]).shop
     assert not plan("EndOfGame", shop_open=True).shop
     assert plan("EndOfGame").post
-    assert not plan("InProgress", shop_open=True, augment_visible=True).shop
+    # augment_visible 只是“候选卡出现”的派生状态，不能单独挡住商店；
+    # 真正挡商店的是 candidates（1.1.0 曾因滞后的 augment_visible 把商店永久压住）。
+    assert plan("InProgress", shop_open=True, augment_visible=True).shop
+    assert not plan("InProgress", shop_open=True, augment_visible=True, candidates=[1, 2, 3]).shop
     assert plan("InProgress", shop_open=True).shop
 
 
@@ -83,6 +86,9 @@ def check_shop_text_detection() -> None:
     # 商店底部购买栏也能作为兜底信号，但不能只凭“推荐/装备/商店”就误开
     assert feed("shop", "购买装备 金币")
     assert not feed("shop", "推荐 装备 商店 搜索")
+    # 部分版本商店自带「海克斯」页签：页签强特征优先，不能被“海克斯”二字关掉
+    assert feed("shop", "所有物品 海克斯")
+    assert not feed("shop", "海克斯 强化")
 
 
 def check_shop_screen_regions() -> None:
@@ -413,6 +419,36 @@ def check_augment_two_cards_publish() -> None:
     assert found == [1, 2], f"two-card row should publish: {found}"
 
 
+def check_augment_slots_ok() -> None:
+    """三张卡落在标准列位时，商店开着也可以单帧发布；偏太多则必须两帧。"""
+    ok = GameSession._augment_slots_ok
+    assert ok({1: (0.30, 0.37), 2: (0.50, 0.37), 3: (0.70, 0.37)})
+    assert not ok({1: (0.15, 0.37), 2: (0.50, 0.37), 3: (0.85, 0.37)})
+    assert not ok({1: (0.30, 0.37), 2: (0.50, 0.37)})
+    assert not ok({1: (0.24, 0.37), 2: (0.42, 0.37), 3: (0.60, 0.37), 4: (0.78, 0.37)})
+
+
+def check_screen_downscale() -> None:
+    """没有 cv2 时截图缩放必须真的生效（旧实现对 0.7/0.9 是空操作）。"""
+    import numpy as np
+
+    from app.services.screen import ScreenCapture
+
+    arr = np.zeros((100, 120, 3), dtype=np.uint8)
+    out = ScreenCapture._downscale(arr, 0.7)
+    assert out.shape == (70, 84, 3), out.shape
+    assert ScreenCapture._downscale(arr, 1.0).shape == arr.shape
+
+
+def check_lite_mode_threshold() -> None:
+    """≤12 线程自动走低配识别间隔；显式选低配时任何机器都降负载。"""
+    assert GameSession._is_lite("balanced", 4)
+    assert GameSession._is_lite("balanced", 8)
+    assert GameSession._is_lite("balanced", 12)
+    assert not GameSession._is_lite("balanced", 16)
+    assert GameSession._is_lite("low", 32)
+
+
 def check_ocr_tag_priority() -> None:
     """海克斯卡必须排在商店大图前面，否则卡出现时会被商店 OCR 压后。"""
     from app.services.ocr import OcrWorker
@@ -648,6 +684,9 @@ def main() -> int:
     check_augment_ignores_description_row()
     check_augment_wide_line_filter()
     check_augment_two_cards_publish()
+    check_augment_slots_ok()
+    check_screen_downscale()
+    check_lite_mode_threshold()
     check_ocr_tag_priority()
     check_shop_open_requires_confident_augments()
     check_shop_drag_expires()
