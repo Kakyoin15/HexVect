@@ -76,7 +76,7 @@ class AugmentRow(QWidget):
         name = Label(aug["name"], 12, 600, T().text)
         name.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         mid.addWidget(name)
-        mid.addWidget(Label(f"增益 {((aug.get('delta') or 0) * 100):+.2f}%", 9, 400, T().text3, numeric=True))
+        mid.addWidget(Label(f"增益 {((aug.get('delta') or 0) * 100):+.2f}%", 9, 400, T().text3))
         lay.addLayout(mid, 1)
         lay.addWidget(TierBadge(aug.get("tier", "B"), 19))
         wr = Label(fmt_pct(aug.get("wr"), 2), 12, 600, wr_color(aug.get("wr")), numeric=True)

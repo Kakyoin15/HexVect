@@ -1034,7 +1034,7 @@ class MainWindow(QMainWindow):
         if _t.monotonic() - getattr(self, "_last_switch_ts", 0.0) < 0.9:
             QTimer.singleShot(400, lambda: self._warm_pages(i))
             return
-        order = ["history", "toolbox", "settings", "champions", "match", "social"]
+        order = ["settings", "champions", "history", "toolbox", "match", "social"]
         if i >= len(order):
             return
         key = order[i]
@@ -1043,7 +1043,9 @@ class MainWindow(QMainWindow):
                 self._ensure_page(key)
             except Exception:  # noqa: BLE001
                 pass
-        QTimer.singleShot(220, lambda: self._warm_pages(i + 1))
+        # 低配机把空闲预热间隔拉长，避免后台建页和前台滚动抢主线程。
+        gap = 420 if self.s.perf_tier == "low" else 220
+        QTimer.singleShot(gap, lambda: self._warm_pages(i + 1))
 
     def apply_privacy(self) -> None:
         """主播模式：Windows 内容保护，截图/录屏时主窗口显示为黑。"""

@@ -56,7 +56,7 @@ class CandidateCard(QWidget):
         sub = QHBoxLayout()
         sub.setSpacing(6)
         sub.addWidget(Label(f"#{champ.get('rank') or '-'}", 8, 500, T().text3, numeric=True))
-        sub.addWidget(Label(f"胜率 {fmt_pct(champ.get('wr'), 2)}", 9, 500, _wr_font(champ.get("wr")), numeric=True))
+        sub.addWidget(Label(f"胜率 {fmt_pct(champ.get('wr'), 2)}", 9, 500, _wr_font(champ.get("wr"))))
         sub.addStretch(1)
         sub.addWidget(Label(f"选取 {fmt_pct(champ.get('pr'), 1)}", 8, 400, T().text3, numeric=True))
         col.addLayout(sub)
@@ -255,7 +255,7 @@ class ChampSelectOverlay(OverlayWindow):
             col.setSpacing(1)
             col.addWidget(Label(my["name"], 13, 700,
                                  GOLD if (recommended_now or _wr_font(my.get("wr")) == GOLD) else T().text2))
-            col.addWidget(Label(f"胜率 {fmt_pct(my.get('wr'), 2)} · 选取 {fmt_pct(my.get('pr'), 1)}", 9, 500, _wr_font(my.get("wr")), numeric=True))
+            col.addWidget(Label(f"胜率 {fmt_pct(my.get('wr'), 2)} · 选取 {fmt_pct(my.get('pr'), 1)}", 9, 500, _wr_font(my.get("wr"))))
             rl.addLayout(col, 1)
             rl.addWidget(TierBadge(my.get("tier") or "-", 22))
             if recommended_now:

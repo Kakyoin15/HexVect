@@ -4,12 +4,17 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, List, Optional
 
-from PySide6.QtCore import QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QPainter, QPen
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QScrollArea, QSizePolicy, QToolTip, QVBoxLayout, QWidget
+from PySide6.QtCore import QModelIndex, QPoint, QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import (
+    QColor, QFontMetrics, QPainter, QPainterPath, QPen, QPixmap, QStandardItem, QStandardItemModel,
+)
+from PySide6.QtWidgets import (
+    QAbstractItemView, QFrame, QHBoxLayout, QLabel, QLineEdit, QListView, QScrollArea,
+    QSizePolicy, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QToolTip, QVBoxLayout, QWidget,
+)
 
 from ...core.config import Settings
-from ...core.theme import RARITY_CN, RARITY_COLORS, wr_color
+from ...core.theme import RARITY_CN, RARITY_COLORS, TIER_COLORS, wr_color
 from ...services.dataset import get_dataset
 from ...services.recommender import PickState, Recommender
 from ...services.session import GameSession
@@ -213,6 +218,199 @@ class AugmentListRow(QWidget):
         p.end()
 
 
+class ChampionDelegate(QStyledItemDelegate):
+    """英雄墙自绘：只画当前可见的卡片，不再为 173 个英雄各建一套 QWidget。
+
+    这是低配机流畅的关键：旧实现 173 张 Panel+Avatar+Label，创建/布局/滚动
+    都在主线程重算；QListView 只对可见项调用 paint。
+    """
+
+    def __init__(self, icons, view: QListView) -> None:
+        super().__init__(view)
+        self.icons = icons
+        self.view = view
+        self.card_w = 186
+        self.card_h = 96
+        self._cache: Dict[tuple, QPixmap] = {}
+        self._theme_sig = None
+
+    def sizeHint(self, option, index):  # noqa: ANN001, N802
+        return QSize(self.card_w, self.card_h)
+
+    def clear_cache(self) -> None:
+        self._cache.clear()
+
+    def paint(self, p: QPainter, option, index):  # noqa: ANN001, N802
+        champ = index.data(Qt.ItemDataRole.UserRole) or {}
+        if not champ:
+            return
+        t = T()
+        sig = (t.text, t.text3, t.bg2, t.line, t.accent, t.hover)
+        if sig != self._theme_sig:
+            self._cache.clear()
+            self._theme_sig = sig
+        cid = int(champ.get("id") or 0)
+        w = max(1, int(option.rect.width()))
+        h = max(1, int(option.rect.height()))
+        dpr = float(self.view.devicePixelRatioF() or 1.0)
+        key = (cid, w, h, dpr)
+        card = self._cache.get(key)
+        if card is None:
+            # 静态内容（头像/名字/档位/胜率）只画一次，滚动时只 blit。
+            # 旧 QWidget 卡片每次重绘都要排版 5 段文字，是滚动卡顿的主因。
+            card = QPixmap(max(1, int(w * dpr)), max(1, int(h * dpr)))
+            card.setDevicePixelRatio(dpr)
+            card.fill(Qt.GlobalColor.transparent)
+            pc = QPainter(card)
+            # QPixmap 已设置 devicePixelRatio，QPainter 的坐标就是逻辑像素；
+            # 再 scale(dpr) 会把内容放大 dpr 倍并裁掉右侧/底部。
+            pc.setRenderHint(QPainter.RenderHint.Antialiasing)
+            pc.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            self._paint_content(pc, champ, QRectF(0, 0, w, h), t)
+            pc.end()
+            self._cache[key] = card
+
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        r = QRectF(option.rect).adjusted(0.5, 0.5, -0.5, -0.5)
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        hover = bool(option.state & QStyle.StateFlag.State_MouseOver)
+        p.setBrush(QColor(t.hover if hover else t.bg2))
+        p.setPen(QPen(QColor(t.line), 1))
+        p.drawRoundedRect(r, 12, 12)
+        p.drawPixmap(QPointF(r.x(), r.y()), card)
+        if selected:
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(QColor(t.accent), 1.4))
+            p.drawRoundedRect(r, 12, 12)
+
+    def _paint_content(self, p: QPainter, champ: Dict[str, Any], r: QRectF, t) -> None:  # noqa: ANN001
+        cid = int(champ.get("id") or 0)
+        name = str(champ.get("name") or "")
+        av = QRectF(r.x() + 10, r.y() + 10, 42, 42)
+        pm = self.icons.champion(cid, 68)
+        p.save()
+        path = QPainterPath()
+        path.addRoundedRect(av, 11, 11)
+        p.setClipPath(path)
+        if pm is not None and not pm.isNull():
+            p.drawPixmap(av.toRect(), pm)
+        else:
+            p.fillRect(av, QColor(t.bg3))
+            p.setFont(t.font(15, 600))
+            p.setPen(QColor(t.text3))
+            p.drawText(av, Qt.AlignmentFlag.AlignCenter, (name or "?")[:1])
+        p.restore()
+
+        tier = _tier_label(champ.get("tier") or "-")
+        badge = QRectF(r.right() - 32, r.y() + 9, 22, 22)
+        col = QColor(TIER_COLORS.get(tier, t.text3))
+        bg = QColor(col)
+        bg.setAlpha(38)
+        p.setBrush(bg)
+        p.setPen(QPen(col, 1))
+        p.drawRoundedRect(badge, 6, 6)
+        p.setFont(t.font(10, 700))
+        p.setPen(col)
+        p.drawText(badge, Qt.AlignmentFlag.AlignCenter, tier)
+
+        name_rect = QRectF(r.x() + 58, r.y() + 8, max(20, r.width() - 96), 22)
+        name_font = t.font(13, 600)
+        p.setFont(name_font)
+        p.setPen(QColor(t.text))
+        fm = QFontMetrics(name_font)
+        p.drawText(
+            name_rect,
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            fm.elidedText(name, Qt.TextElideMode.ElideRight, int(name_rect.width())),
+        )
+        p.setFont(t.font(9, 500))
+        p.setPen(QColor(t.text3))
+        p.drawText(QRectF(r.x() + 58, r.y() + 30, r.width() - 96, 16),
+                   Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                   f"#{champ.get('rank') or '-'}")
+
+        # 这里必须用 UI 字体：stats 文本含中文“胜率/选取率”，
+        # Bahnschrift(numeric) 没有中文字形，逐帧 fallback 实测单张卡会多 10ms。
+        p.setFont(t.font(9, 600))
+        p.setPen(QColor(wr_color(champ.get("wr"))))
+        p.drawText(QRectF(r.x() + 10, r.bottom() - 30, r.width() - 20, 14),
+                   Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                   f"胜率 {fmt_pct(champ.get('wr'), 2)}")
+        p.setFont(t.font(8, 400))
+        p.setPen(QColor(t.text3))
+        p.drawText(QRectF(r.x() + 10, r.bottom() - 16, r.width() - 20, 14),
+                   Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                   f"选取率 {fmt_pct(champ.get('pr'), 1)}")
+
+
+class AugmentDelegate(QStyledItemDelegate):
+    """海克斯榜自绘行：234 行不再各建一套 QWidget，切换页签基本即时。"""
+
+    def __init__(self, icons, ds, view: QListView) -> None:
+        super().__init__(view)
+        self.icons = icons
+        self.ds = ds
+
+    def sizeHint(self, option, index):  # noqa: ANN001, N802
+        return QSize(280, 44)
+
+    def paint(self, p: QPainter, option, index):  # noqa: ANN001, N802
+        aug = index.data(Qt.ItemDataRole.UserRole) or {}
+        if not aug:
+            return
+        t = T()
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        r = QRectF(option.rect).adjusted(0.5, 0.5, -0.5, -0.5)
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        hover = bool(option.state & QStyle.StateFlag.State_MouseOver)
+        p.setBrush(QColor(t.hover if hover else t.bg2))
+        p.setPen(QPen(QColor(t.accent if selected else t.line), 1.2 if selected else 1.0))
+        p.drawRoundedRect(r, 9, 9)
+
+        rank = int(self.ds.aug_rank.get(aug.get("id"), 0) or 0)
+        p.setFont(t.font(9, 600))
+        p.setPen(QColor(t.text3))
+        p.drawText(QRectF(r.x() + 8, r.y(), 30, r.height()),
+                   Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, f"#{rank}")
+
+        aid = int(aug.get("id") or 0)
+        icon = QRectF(r.x() + 38, r.y() + 7, 30, 30)
+        pm = self.icons.augment(aid, 30)
+        if pm is not None and not pm.isNull():
+            p.drawPixmap(icon.toRect(), pm)
+        else:
+            col = QColor(RARITY_COLORS.get(aug.get("rarity", "gold"), t.text3))
+            p.setBrush(col)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.drawRoundedRect(icon, 6, 6)
+
+        tier = str(aug.get("tier", "B"))
+        badge = QRectF(r.right() - 88, r.y() + 13, 18, 18)
+        col = QColor(TIER_COLORS.get(tier, t.text3))
+        bg = QColor(col)
+        bg.setAlpha(38)
+        p.setBrush(bg)
+        p.setPen(QPen(col, 1))
+        p.drawRoundedRect(badge, 5, 5)
+        p.setFont(t.font(9, 700))
+        p.setPen(col)
+        p.drawText(badge, Qt.AlignmentFlag.AlignCenter, tier)
+
+        name_rect = QRectF(r.x() + 76, r.y(), max(20, r.width() - 170), r.height())
+        p.setFont(t.font(12, 600))
+        p.setPen(QColor(t.text))
+        fm = QFontMetrics(t.font(12, 600))
+        p.drawText(name_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                   fm.elidedText(str(aug.get("name") or ""), Qt.TextElideMode.ElideRight, int(name_rect.width())))
+
+        p.setFont(t.font(11, 600))
+        p.setPen(QColor(wr_color(aug.get("wr"))))
+        p.drawText(QRectF(r.right() - 68, r.y(), 60, r.height()),
+                   Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                   fmt_pct(aug.get("wr"), 2))
+
+
 class ChampionsPage(QWidget):
     def __init__(self, settings: Settings, session: GameSession, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -228,6 +426,9 @@ class ChampionsPage(QWidget):
         self.tier_filter = "全部"
         self.rarity_filter = "全部"
         self.sort_key = "胜率"
+        self._last_card_size: tuple = (0, 0)
+        self._rows: Dict[int, int] = {}
+        self._icon_ticks = 0
         self._build()
         if self.ds.champions:
             self._select_champion(self.ds.champions[0])
@@ -237,6 +438,10 @@ class ChampionsPage(QWidget):
         self._icon_timer.start(900)
         self._hero_cache: Dict[int, Any] = {}
         self._hover_champ: Optional[Dict[str, Any]] = None
+        self._resize_timer = QTimer(self)
+        self._resize_timer.setSingleShot(True)
+        self._resize_timer.setInterval(80)
+        self._resize_timer.timeout.connect(self._apply_card_size)
         self._prebuild_timer = QTimer(self)
         self._prebuild_timer.setSingleShot(True)
         self._prebuild_timer.setInterval(220)
@@ -324,120 +529,106 @@ class ChampionsPage(QWidget):
             chips.addWidget(c)
         left.addLayout(chips)
 
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        holder = QWidget()
-        self.grid_holder = holder
-        self.grid = FlowLayout(holder, 0, 10, 10)
-        scroll.setWidget(holder)
-        self.card_scroll = scroll
-        left.addWidget(scroll, 1)
+        self.empty_state = EmptyState("没有匹配的英雄", "换个关键词或切换档位试试")
+        self.empty_state.hide()
+        left.addWidget(self.empty_state)
+        self.card_view = QListView()
+        self.card_view.setViewMode(QListView.ViewMode.IconMode)
+        self.card_view.setResizeMode(QListView.ResizeMode.Adjust)
+        self.card_view.setFlow(QListView.Flow.LeftToRight)
+        self.card_view.setWrapping(True)
+        self.card_view.setMovement(QListView.Movement.Static)
+        self.card_view.setUniformItemSizes(True)
+        self.card_view.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.card_view.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.card_view.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.card_view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.card_view.setFrameShape(QFrame.Shape.NoFrame)
+        self.card_view.setSpacing(10)
+        self.card_view.setMouseTracking(True)
+        self.card_view.setStyleSheet(
+            "QListView { background: transparent; border: none; }"
+            "QListView::item { background: transparent; border: none; }"
+        )
+        self.card_model = QStandardItemModel(self.card_view)
+        self.card_view.setModel(self.card_model)
+        self.card_delegate = ChampionDelegate(self.icons, self.card_view)
+        self.card_view.setItemDelegate(self.card_delegate)
+        self.card_view.clicked.connect(self._on_card_clicked)
+        left.addWidget(self.card_view, 1)
         left_host = QWidget()
         left_host.setLayout(left)
 
-        # 详情改为弹窗，右栏不再常驻；这里仍构建但不上屏，保持兼容
-        self.hero_detail = self._build_hero_detail()
-        self.hero_detail.setVisible(False)
+        # 详情已改为弹窗，右栏不再常驻；不再构建隐藏的旧详情面板
         lay.addWidget(left_host, 1)
         self._rebuild_grid()
         return wrap
 
     def _rebuild_grid(self) -> None:
-        """一次建完：173 张卡片约 140ms，避免"只显示一部分"的错觉。"""
-        clear_layout(self.grid)
-        self.cards = []
         champs = self._filtered()
+        self.card_model.clear()
+        self._rows = {}
+        self.cards = []
         if not champs:
-            self.grid.addWidget(EmptyState("没有匹配的英雄", "换个关键词或切换档位试试"))
-            self._update_grid_height()
+            self.card_view.hide()
+            self.empty_state.show()
             return
-        cw, ch = self._card_size()
-        # 首屏只建 40 张，其余滚到接近底部再加载：173 张一次铺会阻塞 0.8 秒
-        self._gen = getattr(self, "_gen", 0) + 1
-        first, rest = champs[:30], champs[30:]
-        self._queue = rest
-        for c in first:
-            card = ChampionCard(c)
-            card.set_size(cw, ch)
-            card.clicked.connect(lambda cc=c, w=card: self._open_hero(cc, w))
-            self.grid.addWidget(card)
-            self.cards.append(card)
-            if self.champ and card.champ["id"] == self.champ["id"]:
-                card.set_selected(True)
-        self._update_grid_height()
-        if rest and hasattr(self, "card_scroll") and not getattr(self, "_scroll_hooked", False):
-            self._scroll_hooked = True
-            self.card_scroll.verticalScrollBar().valueChanged.connect(self._maybe_more)
-        # 重建后回到顶部，避免落在列表中段
-        if hasattr(self, "card_scroll"):
-            self.card_scroll.verticalScrollBar().setValue(0)
-        # 「全部」要真正显示全部英雄：首屏先上 30 张，其余后台分批补齐，
-        # 不依赖用户滚动，避免高分辨率下 30 张铺不满又看不到滚动条。
-        if rest:
-            QTimer.singleShot(20, lambda g=self._gen: self._auto_pump(g))
-
-    def _update_grid_height(self) -> None:
-        holder = getattr(self, "grid_holder", None)
-        if holder is None:
-            return
-        width = max(200, self.card_scroll.viewport().width() if hasattr(self, "card_scroll") else holder.width())
-        h = self.grid.heightForWidth(width)
-        holder.setMinimumHeight(h)
-        holder.resize(width, h)
-        holder.updateGeometry()
+        self.empty_state.hide()
+        self.card_view.show()
+        for c in champs:
+            item = QStandardItem()
+            item.setData(c, Qt.ItemDataRole.UserRole)
+            self.card_model.appendRow(item)
+            self._rows[int(c.get("id") or 0)] = self.card_model.rowCount() - 1
+        self._apply_card_size(force=True)
+        self.card_view.scrollToTop()
+        self._icon_ticks = 0
+        if hasattr(self, "_icon_timer") and not self._icon_timer.isActive():
+            self._icon_timer.start(900)
+        if self.champ:
+            row = self._rows.get(int(self.champ.get("id") or 0))
+            if row is not None:
+                self.card_view.setCurrentIndex(self.card_model.index(row, 0))
 
     def _card_size(self):
-        vp = getattr(self, "card_scroll", None)
-        avail = (vp.viewport().width() if vp is not None else 900) - 14
+        vp = getattr(self, "card_view", None)
+        avail = (vp.viewport().width() if vp is not None else 900) - 20
         # 一列固定 5 个：按可用宽度均分，宽度限制在 120~190
         w = int((avail - 4 * 10) / 5)
         w = max(120, min(190, w))
-        return w, max(92, int(w * 0.52) + 16)
+        # 旧卡高 96；保持紧凑，低配机一屏能多看到一行。
+        return w, max(96, int(w * 0.48) + 8)
 
-    def _apply_card_size(self) -> None:
+    def _apply_card_size(self, force: bool = False) -> None:
+        if not hasattr(self, "card_delegate"):
+            return
         w, h = self._card_size()
-        for card in getattr(self, "cards", []):
-            card.set_size(w, h)
-        self._update_grid_height()
+        if not force and (w, h) == getattr(self, "_last_card_size", (0, 0)):
+            return
+        self._last_card_size = (w, h)
+        self.card_delegate.card_w = w
+        self.card_delegate.card_h = h
+        self.card_delegate.clear_cache()
+        self.card_view.setGridSize(QSize(w, h))
+        self.card_view.setSpacing(10)
+        self.card_view.viewport().update()
 
     def resizeEvent(self, e):  # noqa: ANN001
         super().resizeEvent(e)
+        # 窗口拖动/页面切换会连续触发 resize；合并成 80ms 后一次更新网格。
+        if hasattr(self, "_resize_timer"):
+            self._resize_timer.start()
+
+    def showEvent(self, e):  # noqa: ANN001
+        super().showEvent(e)
         self._apply_card_size()
+        if hasattr(self, "_icon_timer") and not self._icon_timer.isActive():
+            self._icon_timer.start(900)
 
-    def _auto_pump(self, gen: int) -> None:
-        if gen != getattr(self, "_gen", 0) or not getattr(self, "_queue", None):
-            return
-        self._pump_cards(gen)
-        if getattr(self, "_queue", None):
-            QTimer.singleShot(15, lambda g=gen: self._auto_pump(g))
-
-    def _pump_cards(self, gen: int) -> None:
-        if gen != getattr(self, "_gen", 0) or not getattr(self, "_queue", None):
-            return
-        batch, self._queue = self._queue[:12], self._queue[12:]
-        cw, ch = self._card_size()
-        for c in batch:
-            card = ChampionCard(c)
-            card.set_size(cw, ch)
-            card.clicked.connect(lambda cc=c, w=card: self._open_hero(cc, w))
-            self.grid.addWidget(card)
-            self.cards.append(card)
-            if self.champ and card.champ["id"] == self.champ["id"]:
-                card.set_selected(True)
-        # 剩下的滚到接近底部再建，避免一次性铺满
-        self._apply_card_size()
-        if self._queue and not getattr(self, "_scroll_hooked", False):
-            self._scroll_hooked = True
-            self.card_scroll.verticalScrollBar().valueChanged.connect(self._maybe_more)
-
-    def _maybe_more(self, _value: int) -> None:
-        if not getattr(self, "_queue", None):
-            return
-        bar = self.card_scroll.verticalScrollBar()
-        if bar.maximum() - bar.value() < 240:
-            self._pump_cards(getattr(self, "_gen", 0))
+    def _on_card_clicked(self, index: QModelIndex) -> None:
+        champ = index.data(Qt.ItemDataRole.UserRole)
+        if champ:
+            self._open_hero(champ, self.card_view)
 
     def _filtered(self) -> List[Dict[str, Any]]:
         q = self.search.text().strip().lower() if hasattr(self, "search") else ""
@@ -604,69 +795,12 @@ class ChampionsPage(QWidget):
         if not champ:
             return
         self.champ = champ
-        for card in self.cards:
-            card.set_selected(card.champ["id"] == champ["id"])
-        self.d_avatar.set(self.icons.champion(champ["id"], 104), champ["name"], champ.get("tier") or "")
-        self.d_name.setText(champ["name"])
-        self.d_title.setText(f"{champ.get('title','')} · {' / '.join(ROLE_CN.get(t, t) for t in champ.get('tags', [])[:2])}")
-        self.d_tier.set_tier(_tier_label(champ.get("tier") or "-"))
-
-        clear_layout(self.d_stats_lay)
-        self.d_stats_lay.addLayout(self._metric(fmt_pct(champ.get("wr"), 2), "胜率", wr_color(champ.get("wr"))))
-        self.d_stats_lay.addLayout(self._metric(fmt_pct(champ.get("pr"), 2), "选取率", T().text))
-        self.d_stats_lay.addLayout(self._metric(fmt_num(champ.get("n")), "样本", T().text2))
-        self.d_stats_lay.addStretch(1)
-
-        clear_layout(self.d_balance_lay)
-        entries, meta = self.ds.balance_of(champ["id"])
-        if entries:
-            row = QHBoxLayout()
-            row.setSpacing(5)
-            row.setContentsMargins(0, 0, 0, 0)
-            for e in entries[:5]:
-                val = e.get("value", 0)
-                col = "#3FBF8F" if val > 0 else ("#E4572E" if val < 0 else T().text3)
-                row.addWidget(Chip(f"{e['stat']} {val:+d}%", col, T().bg3, size=9))
-            row.addStretch(1)
-            self.d_balance_lay.addLayout(row)
-            self.d_balance_lay.addWidget(Label(f"来源：{meta.get('source','-')}", 9, 400, T().text3))
-        else:
-            self.d_balance_lay.addWidget(Label("暂无专属调整数据", 10, 400, T().text3))
-
-        clear_layout(self.d_augs_lay)
-        for a in self.ds.top_augments(champ["id"], None, 6):
-            row = QWidget()
-            rl = QHBoxLayout(row)
-            rl.setContentsMargins(0, 1, 0, 1)
-            rl.setSpacing(6)
-            ai = AugIcon(18)
-            ai.set_augment(a, self.icons)
-            rl.addWidget(ai)
-            rl.addWidget(TierBadge(a.get("tier", "B"), 16))
-            nm = Label(a["name"], 10, 500, T().text)
-            nm.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-            rl.addWidget(nm, 1)
-            wr = (a.get("heroRow") or {}).get("wr") or a.get("wr")
-            rl.addWidget(Label(fmt_pct(wr, 1), 10, 600, wr_color(wr), numeric=True))
-            self.d_augs_lay.addWidget(row)
-
-        clear_layout(self.d_pairs_lay)
-        pairs = (self.ds.detail(champ["id"]).get("pairs") or [])[:3]
-        if not pairs:
-            self.d_pairs_lay.addWidget(Label("暂无组合样本", 10, 400, T().text3))
-        for pr in pairs:
-            names = [self.ds.aug(i)["name"] for i in (pr.get("a") or []) if self.ds.aug(i)]
-            row = QWidget()
-            rl = QHBoxLayout(row)
-            rl.setContentsMargins(0, 1, 0, 1)
-            rl.setSpacing(6)
-            txt = Label(" + ".join(names), 10, 400, T().text2)
-            txt.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-            rl.addWidget(txt, 1)
-            rl.addWidget(Label(fmt_pct(pr.get("wr"), 1), 10, 600, wr_color(pr.get("wr")), numeric=True))
-            self.d_pairs_lay.addWidget(row)
-
-        self.d_hint.setText("对局内选人阶段，浮层上的卡片同样可点击锁定该英雄（调用官方接口）。")
+        row = self._rows.get(int(champ.get("id") or 0)) if hasattr(self, "_rows") else None
+        if row is not None:
+            self.card_view.setCurrentIndex(self.card_model.index(row, 0))
+        # 详情已是独立弹窗；旧右栏详情面板不再构建，也不再做无用的
+        # 头像/指标/海克斯列表刷新（每次点卡都会白算一遍）。
+        return
 
     # ------------------------------------------------------------ 海克斯榜
     def _build_augments(self) -> QWidget:
@@ -695,17 +829,29 @@ class ChampionsPage(QWidget):
         chips.addStretch(1)
         left.addLayout(chips)
 
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        holder = QWidget()
-        self.aug_list = QVBoxLayout(holder)
-        self.aug_list.setContentsMargins(0, 0, 0, 0)
-        self.aug_list.setSpacing(2)
-        scroll.setWidget(holder)
-        self.card_scroll = scroll
-        left.addWidget(scroll, 1)
+        self.aug_empty = EmptyState("没有匹配的海克斯")
+        self.aug_empty.hide()
+        left.addWidget(self.aug_empty)
+        self.aug_view = QListView()
+        self.aug_view.setViewMode(QListView.ViewMode.ListMode)
+        self.aug_view.setUniformItemSizes(True)
+        self.aug_view.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.aug_view.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.aug_view.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.aug_view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.aug_view.setFrameShape(QFrame.Shape.NoFrame)
+        self.aug_view.setSpacing(2)
+        self.aug_view.setMouseTracking(True)
+        self.aug_view.setStyleSheet(
+            "QListView { background: transparent; border: none; }"
+            "QListView::item { background: transparent; border: none; }"
+        )
+        self.aug_model = QStandardItemModel(self.aug_view)
+        self.aug_view.setModel(self.aug_model)
+        self.aug_delegate = AugmentDelegate(self.icons, self.ds, self.aug_view)
+        self.aug_view.setItemDelegate(self.aug_delegate)
+        self.aug_view.clicked.connect(self._on_aug_clicked)
+        left.addWidget(self.aug_view, 1)
         lay.addLayout(left, 1)
 
         self.aug_detail = self._build_aug_detail()
@@ -764,8 +910,9 @@ class ChampionsPage(QWidget):
         self._rebuild_aug_list()
 
     def _rebuild_aug_list(self) -> None:
-        clear_layout(self.aug_list)
+        self.aug_model.clear()
         self.aug_rows = []
+        self._aug_rows: Dict[int, int] = {}
         q = self.aug_search.text().strip().lower() if hasattr(self, "aug_search") else ""
         items = []
         for a in self.ds.augments:
@@ -775,22 +922,35 @@ class ChampionsPage(QWidget):
                 continue
             items.append(a)
         items.sort(key=lambda a: self.ds.aug_rank.get(a["id"], 999))
-        for a in items:
-            row = AugmentListRow(a, self.ds.aug_rank.get(a["id"], 0), self.icons)
-            row.selected = bool(self.aug and self.aug["id"] == a["id"])
-            row.clicked.connect(lambda aa=a: self._select_augment(aa))
-            self.aug_list.addWidget(row)
-            self.aug_rows.append(row)
         if not items:
-            self.aug_list.addWidget(EmptyState("没有匹配的海克斯"))
+            self.aug_view.hide()
+            self.aug_empty.show()
+            return
+        self.aug_empty.hide()
+        self.aug_view.show()
+        for a in items:
+            item = QStandardItem()
+            item.setData(a, Qt.ItemDataRole.UserRole)
+            self.aug_model.appendRow(item)
+            self._aug_rows[int(a.get("id") or 0)] = self.aug_model.rowCount() - 1
+        self.aug_view.scrollToTop()
+        if self.aug:
+            row = self._aug_rows.get(int(self.aug.get("id") or 0))
+            if row is not None:
+                self.aug_view.setCurrentIndex(self.aug_model.index(row, 0))
+
+    def _on_aug_clicked(self, index: QModelIndex) -> None:
+        aug = index.data(Qt.ItemDataRole.UserRole)
+        if aug:
+            self._select_augment(aug)
 
     def _select_augment(self, aug: Optional[Dict[str, Any]]) -> None:
         if not aug:
             return
         self.aug = aug
-        for row in self.aug_rows:
-            row.selected = row.aug["id"] == aug["id"]
-            row.update()
+        row = self._aug_rows.get(int(aug.get("id") or 0)) if hasattr(self, "_aug_rows") else None
+        if row is not None:
+            self.aug_view.setCurrentIndex(self.aug_model.index(row, 0))
         self.a_name.setText(aug["name"])
         self.a_icon.set_augment(aug, self.icons)
         self.a_rarity.set_style(
@@ -831,20 +991,15 @@ class ChampionsPage(QWidget):
 
     # ------------------------------------------------------------ 图标
     def _refresh_icons(self) -> None:
-        for card in self.cards:
-            if card.av._pm is None:
-                pm = self.icons.champion(card.champ["id"], 68)
-                if pm is not None:
-                    card.av.set(pm, card.champ["name"], card.champ.get("tier") or "")
-        for av, champ in self._hero_icons:
-            if av._pm is None:
-                pm = self.icons.champion(champ["id"], 40)
-                if pm is not None:
-                    av.set(pm, champ["name"], champ.get("tier") or "")
-        if self.champ and self.d_avatar._pm is None:
-            pm = self.icons.champion(self.champ["id"], 104)
-            if pm is not None:
-                self.d_avatar.set(pm, self.champ["name"], self.champ.get("tier") or "")
+        # 只刷新可见项，让 delegate 按需加载图标；不要每 900ms 遍历 173 个英雄
+        # 去读 QPixmap（实测会造成一次 300ms 的周期性卡顿）。
+        if hasattr(self, "card_view"):
+            if hasattr(self, "card_delegate"):
+                self.card_delegate.clear_cache()
+            self.card_view.viewport().update()
+        self._icon_ticks += 1
+        if self._icon_ticks >= 3 and self._icon_timer.isActive():
+            self._icon_timer.stop()
 
     def on_state(self, st: Dict[str, Any]) -> None:
         pass

@@ -1,13 +1,13 @@
 # Codebuddy 接手说明
 
-最后更新：2026-12-09 · 当前版本：**1.1.7**
+最后更新：2026-12-09 · 当前版本：**1.1.8**
 
 ## 0. 最重要的事
 
 - **项目根目录是 `E:\HaiDouAssistant`**，不是 WorkBuddy 的 space 目录
   （`C:\Users\86130\WorkBuddy\spaces\2026_12_01_14-29-25` 只是会话工作区，不是源码）。
-- 版本号在 `app/core/paths.py` 的 `VERSION`，当前为 `1.1.7`。
-- 项目已建立 git：基线提交 `6bf8e02`，回退标签 `v1.0.105`、`v1.1.0` … `v1.1.6`。改代码前先确认 `git status` 干净；出问题用 `git diff` / `git checkout v1.0.105` 回退。
+- 版本号在 `app/core/paths.py` 的 `VERSION`，当前为 `1.1.8`。
+- 项目已建立 git：基线提交 `6bf8e02`，回退标签 `v1.0.105`、`v1.1.0` … `v1.1.7`。改代码前先确认 `git status` 干净；出问题用 `git diff` / `git checkout v1.0.105` 回退。
 - **不要删除**：
   - `%APPDATA%\HexVect\`：用户设置、战绩、日志、截图。
   - `release/`、`dist/`：给用户的分发包。
@@ -85,6 +85,21 @@ python app/tools/build_dataset.py
   - 重识别 0.4s，balanced/quality 下 InGame 轮询约 100ms。
 - 用一张 2560×1440 的真实三选一截图测试，3 张名字全部识别正确。
 - 回归新增“描述行不能生成候选”断言。
+
+### 1.1.8（已完成）
+
+- 英雄数据页 173 卡：
+  - 由 173 个 `ChampionCard` QWidget 改为 `QListView + ChampionDelegate`；只画可见项；
+  - 卡片静态内容（头像/名字/档位/胜率）渲染到 QPixmap（含 DPR）并缓存，滚动只 blit；
+  - 中文+数字统一用 UI 字体，避免 Bahnschrift 无中文时 fallback；
+  - 实测低配档：构建 32ms、筛选重建 141ms、选中 4ms；二次滚动 20 次约 149ms。
+- 海克斯榜 234 行改为 `QListView + AugmentDelegate`；切换页签约 238ms（旧约 987ms）。
+- 角色聊天/主页/选人浮层中含中文的 numeric Label 改为 UI 字体。
+- 低配档空闲预热顺序改为 settings → champions → history → toolbox → match → social，间隔 420ms。
+- 保留 1.1.7 全部功能；回归 30 项通过。
+- 交付：`release/HexVect_Windows_v1.1.8.zip`（SHA256 `3C5CAF133E998157FB469739101E71BF47A04FD430BD4E804DF7EABA59423833`）；
+  目录版 `release/HexVect_Windows_1.1.8/HexVect/`，开发态 `dist/HexVect/`。
+- 回退点：git 标签 `v1.1.7`、`v1.1.6` … `v1.0.105`；对应目录版和 zip 均保留。
 
 ### 1.1.7（已完成）
 
@@ -293,7 +308,7 @@ E:\HaiDouAssistant
 不解析封包、不改客户端文件、不做反作弊对抗。不要删除用户数据目录
 %APPDATA%\HexVect，也不要直接删除 dist/release/_stale_builds。
 
-当前版本 1.1.7，当前任务是：
+当前版本 1.1.8，当前任务是：
 【在这里写你要它做的事】
 
 工作流程：

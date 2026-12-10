@@ -1049,16 +1049,30 @@ class FlowLayout(QLayout):
         eff = rect.adjusted(m.left(), m.top(), -m.right(), -m.bottom())
         x, y, line_h = eff.x(), eff.y(), 0
         for item in self._items:
-            w, h = item.sizeHint().width(), item.sizeHint().height()
+            hint = self._item_size(item)
+            w, h = hint.width(), hint.height()
             if x + w > eff.right() + 1 and line_h > 0:
                 x = eff.x()
                 y = y + line_h + self._v
                 line_h = 0
             if not test_only:
-                item.setGeometry(QRect(QPoint(x, y), item.sizeHint()))
+                item.setGeometry(QRect(QPoint(x, y), hint))
             x += w + self._h
             line_h = max(line_h, h)
         return y + line_h - rect.y() + m.bottom()
+
+    @staticmethod
+    def _item_size(item):  # noqa: ANN001
+        """固定尺寸卡片直接取 widget.size()。
+
+        QWidgetItem.sizeHint() 会重新计算卡片内部布局；英雄墙 173 张卡、
+        每次 heightForWidth 都算一遍，实测能占 600ms 以上。卡片本身
+        setFixedSize，min==max，直接取 size 即可，布局变成纯加法。
+        """
+        w = item.widget()
+        if w is not None and w.minimumWidth() == w.maximumWidth() and w.minimumHeight() == w.maximumHeight():
+            return w.size()
+        return item.sizeHint()
 
 
 class MiniBars(QWidget):
