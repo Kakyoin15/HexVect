@@ -350,6 +350,7 @@ class AugmentDelegate(QStyledItemDelegate):
         super().__init__(view)
         self.icons = icons
         self.ds = ds
+        self.balance = _load_balance_changes().get("augments") or {}
 
     def sizeHint(self, option, index):  # noqa: ANN001, N802
         return QSize(280, 44)
@@ -397,12 +398,22 @@ class AugmentDelegate(QStyledItemDelegate):
         p.setPen(col)
         p.drawText(badge, Qt.AlignmentFlag.AlignCenter, tier)
 
-        name_rect = QRectF(r.x() + 76, r.y(), max(20, r.width() - 170), r.height())
+        name_rect = QRectF(r.x() + 76, r.y(), max(20, r.width() - 190), r.height())
         p.setFont(t.font(12, 600))
         p.setPen(QColor(t.text))
         fm = QFontMetrics(t.font(12, 600))
         p.drawText(name_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                    fm.elidedText(str(aug.get("name") or ""), Qt.TextElideMode.ElideRight, int(name_rect.width())))
+
+        entry = self.balance.get(str(aid)) or {}
+        if entry:
+            side = str(entry.get("side") or "")
+            icon = "▲" if side == "buff" else ("▼" if side == "nerf" else "◆")
+            color = "#3E9C8F" if side == "buff" else ("#BE5545" if side == "nerf" else "#C08A2E")
+            p.setFont(t.font(9, 700))
+            p.setPen(QColor(color))
+            p.drawText(QRectF(r.right() - 112, r.y(), 16, r.height()),
+                       Qt.AlignmentFlag.AlignCenter, icon)
 
         p.setFont(t.font(11, 600))
         p.setPen(QColor(wr_color(aug.get("wr"))))

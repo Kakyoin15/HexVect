@@ -190,6 +190,11 @@ class GameSession(QObject):
         self._compact_name = {
             compact(a["name"]): a["name"] for a in self.ds.augments if a.get("name")
         }
+        # 26.24 官方名是「电涌力场」；玩家/OCR 常写成「电力涌场/电涌立场」，
+        # 短名 OCR 偶发把「豪猪」看成「豪诸」，用别名兜住。
+        self._compact_name.setdefault("电力涌场", "电涌力场")
+        self._compact_name.setdefault("电涌立场", "电涌力场")
+        self._compact_name.setdefault("豪诸", "豪猪")
         self._candidate_lost_at = 0.0
         self._last_candidate_seen = 0.0
         self._empty_since = 0.0
@@ -1097,10 +1102,10 @@ class GameSession(QObject):
                     forms.append(raw[len(word):])
             if not any(2 <= len(f) <= 12 for f in forms):
                 continue
-            # 标题行的整行包围盒只占区域宽度的 2%~12%；描述行通常 >25%。
-            # WinRT 以前只给 words[0] 的矩形，宽度过滤无法生效；ocr.py 已改成整行并集。
+            # 标题行的整行包围盒只占区域宽度的 0.5%~20%；描述行通常 >25%。
+            # 旧下限 1.2% 在 2K/4K 下会把「豪猪」这种两字名直接滤掉（4K 只有 1%）。
             rel_w = (line.w / res.img_w) if res.img_w else 0.0
-            if rel_w and not (0.012 <= rel_w <= 0.20):
+            if rel_w and not (0.005 <= rel_w <= 0.20):
                 continue
             best_name = ""
             best_score = 0.0
@@ -1121,11 +1126,17 @@ class GameSession(QObject):
                 canonical = compact(candidate)
                 if not canonical:
                     continue
-                if len(form) <= 3 and form != canonical:
+                # 2~3 字名的常规 OCR 必须全等；但如果命中的是显式别名
+                # （如「豪诸」→ 豪猪），也允许通过，不能一刀切拒绝。
+                exact_alias = bool(exact and canonical == compact(exact))
+                if len(form) <= 3 and form != canonical and not exact_alias:
                     continue
                 ratio = min(len(form), len(canonical)) / max(len(form), len(canonical))
                 # 标题和名字长度应接近；长描述里包含一个名字时（ratio 很小）直接丢掉。
-                if ratio < 0.72 or score < min_score or score * line.conf < 0.50:
+                # 两字名在 4K 下字号小、WinRT 置信度可能只有 0.3~0.4；
+                # 已经精确命中时放宽置信度门槛。
+                min_quality = 0.30 if (exact_alias or (len(form) <= 3 and form == canonical)) else 0.50
+                if ratio < 0.72 or score < min_score or score * line.conf < min_quality:
                     continue
                 if score > best_score or (score == best_score and ratio > best_ratio):
                     best_name, best_score, best_ratio = candidate, score, ratio
@@ -1146,8 +1157,18 @@ class GameSession(QObject):
                     "aid": aid, "nx": nx, "ny": ny,
                     "score": score, "conf": line.conf,
                     "quality": score * line.conf,
+                    "short": len(form) <= 3,
+                    "exact": bool(exact),
                 }
             )
+        # 只读到一张时，旧逻辑直接丢弃，导致「豪猪」这类两字海克斯
+        # 在其余两张漏读时完全不显示。精确命中的短名允许单张出候选。
+        if len(matches) == 1:
+            m = matches[0]
+            if m.get("short") and m.get("exact") and m["quality"] >= 0.35:
+                aid = int(m["aid"])
+                return [aid], {aid: (m["nx"], m["ny"])}, True
+            return [], {}, False
         if len(matches) < 2:
             return [], {}, False
 
@@ -1386,7 +1407,7 @@ class GameSession(QObject):
         if shop_bypass and not (confident and len(found) >= 3):
             return
 
-        if len(found) >= 2:
+        if len(found) >= 2 or (len(found) == 1 and confident):
             before = tuple(self.st.candidates)
             self._candidate_pos = dict(pos)
             self._last_candidate_seen = time.time()
@@ -1396,7 +1417,11 @@ class GameSession(QObject):
             # 避免商店格子/装备名被误认后立刻把商店判成关闭、装备浮层不弹。
             # 例外：三张卡正好落在标准列位（0.29/0.50/0.71），这类布局可信度足够高。
             immediate = bool(
-                confident and (not shop_bypass or GameSession._augment_slots_ok(pos))
+                confident and (
+                    len(found) == 1
+                    or not shop_bypass
+                    or GameSession._augment_slots_ok(pos)
+                )
             )
             self._update_candidates(found, immediate=immediate)
             # 只在候选集合真正变化时提示一次，避免每 0.4s 重识别都刷日志。

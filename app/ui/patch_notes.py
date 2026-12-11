@@ -15,8 +15,8 @@ def load_patch_notes() -> Dict[str, Any]:
     try:
         return json.loads((paths.data_dir() / "patch_notes.json").read_text(encoding="utf-8"))
     except Exception:
-        return {"version": "26.23", "date": "", "title": "海克斯大乱斗 26.23",
-                "summary": "数据已更新到 26.23。", "items": [], "brief": []}
+        return {"version": "26.24", "date": "", "title": "海克斯大乱斗 26.24",
+                "summary": "数据已更新到 26.24。", "items": [], "brief": []}
 
 
 class PatchNotesDialog(QDialog):
@@ -48,7 +48,7 @@ class PatchNotesDialog(QDialog):
             box.addWidget(lb)
         lay.addLayout(box)
         lay.addStretch(1)
-        note = Label("按官方 26.23 公告整理为简版；具体数值以游戏内为准。", 8, 400, T().text3)
+        note = Label(f"按官方 {data.get('version', '')} 公告整理为简版；具体数值以游戏内为准。", 8, 400, T().text3)
         lay.addWidget(note)
         row = QHBoxLayout()
         row.addStretch(1)

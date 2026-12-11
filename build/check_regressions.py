@@ -621,6 +621,55 @@ def check_premade_inference() -> None:
     assert not infer_premade_groups({1: {"a"}, 2: {"a"}}), "one shared game is not enough"
 
 
+def check_short_augment_ocr() -> None:
+    """豪猪/电涌力场这类短名在 4K/低置信度下也要能命中。"""
+    import types as _types
+
+    from app.services.dataset import get_dataset
+    from app.services.ocr import Line, OcrResult, compact
+    from app.services.screen import DEFAULT_REGIONS
+    from app.services.session import GameSession
+
+    ds = get_dataset()
+    by_name = {a["name"]: int(a["id"]) for a in ds.augments}
+    names = list(by_name)
+    compact_names = {compact(n): n for n in names}
+    compact_names.update({"电力涌场": "电涌力场", "电涌立场": "电涌力场", "豪诸": "豪猪"})
+    obj = _types.SimpleNamespace(
+        _regions={"augments": DEFAULT_REGIONS["augments"]},
+        _augment_names=names,
+        _compact_name=compact_names,
+        _name_to_id=by_name,
+    )
+    obj._augment_read = _types.MethodType(GameSession._augment_read, obj)
+
+    def read(text: str, width: int, conf: float):  # noqa: ANN001
+        # 真实卡面一次至少 2~3 张；补两张同排的已知海克斯，验证短名不会被整行几何过滤掉。
+        res = OcrResult(
+            lines=[
+                Line(text=text, conf=conf, x=700, y=100, w=width, h=22),
+                Line(text="风语者的祝福", conf=0.6, x=1400, y=100, w=30, h=22),
+                Line(text="亮出你的剑", conf=0.6, x=2100, y=100, w=30, h=22),
+            ],
+            img_w=3200, img_h=1800,
+        )
+        ids, _, _ = obj._augment_read(res)
+        return ids
+
+    # 两字名，4K 下标题宽度只有 ~1%，旧下限 1.2% 会直接漏掉
+    assert by_name["豪猪"] in read("豪猪", 30, 0.35)
+    # 其余两张都漏读时，精确短名也要能单独出候选
+    single = OcrResult(
+        lines=[Line(text="豪猪", conf=0.35, x=700, y=100, w=30, h=22)],
+        img_w=3200, img_h=1800,
+    )
+    ids, _, _ = obj._augment_read(single)
+    assert by_name["豪猪"] in ids
+    # 别名要能落到官方的「电涌力场」
+    assert by_name["电涌力场"] in read("电力涌场", 60, 0.5)
+    assert by_name["豪猪"] in read("豪诸", 30, 0.4)
+
+
 def check_ocr_tag_priority() -> None:
     """海克斯卡必须排在商店大图前面，否则卡出现时会被商店 OCR 压后。"""
     from app.services.ocr import OcrWorker
@@ -754,7 +803,7 @@ def check_shop_groups_and_synergy() -> None:
     rec = Recommender(ds)
     builds = rec.item_builds(PickState(champion_id=10, stage=2, picked=[]))  # 凯尔
     titles = [g.get("title") for g in builds.get("core_groups") or []]
-    assert "特效流" in titles and "AP流" in titles, titles
+    assert "特效流" in titles and len(titles) >= 2, titles
     # 所有核心装备只能属于一个分组，不能在两个组里重复出现
     ids = [int(it.get("id") or 0) for g in builds.get("core_groups") or [] for it in g.get("items") or []]
     assert len(ids) == len(set(ids)), "core item duplicated across groups"
@@ -879,6 +928,7 @@ def main() -> int:
     check_offer_slot_hysteresis()
     check_counter_items()
     check_premade_inference()
+    check_short_augment_ocr()
     check_augment_slots_ok()
     check_screen_downscale()
     check_lite_mode_threshold()

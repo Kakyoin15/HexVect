@@ -1,13 +1,13 @@
 # Codebuddy 接手说明
 
-最后更新：2026-12-09 · 当前版本：**1.1.8**
+最后更新：2026-12-11 · 当前版本：**1.1.9**
 
 ## 0. 最重要的事
 
 - **项目根目录是 `E:\HaiDouAssistant`**，不是 WorkBuddy 的 space 目录
   （`C:\Users\86130\WorkBuddy\spaces\2026_12_01_14-29-25` 只是会话工作区，不是源码）。
-- 版本号在 `app/core/paths.py` 的 `VERSION`，当前为 `1.1.8`。
-- 项目已建立 git：基线提交 `6bf8e02`，回退标签 `v1.0.105`、`v1.1.0` … `v1.1.7`。改代码前先确认 `git status` 干净；出问题用 `git diff` / `git checkout v1.0.105` 回退。
+- 版本号在 `app/core/paths.py` 的 `VERSION`，当前为 `1.1.9`。
+- 项目已建立 git：基线提交 `6bf8e02`，回退标签 `v1.0.105`、`v1.1.0` … `v1.1.8`。改代码前先确认 `git status` 干净；出问题用 `git diff` / `git checkout v1.0.105` 回退。
 - **不要删除**：
   - `%APPDATA%\HexVect\`：用户设置、战绩、日志、截图。
   - `release/`、`dist/`：给用户的分发包。
@@ -85,6 +85,26 @@ python app/tools/build_dataset.py
   - 重识别 0.4s，balanced/quality 下 InGame 轮询约 100ms。
 - 用一张 2560×1440 的真实三选一截图测试，3 张名字全部识别正确。
 - 回归新增“描述行不能生成候选”断言。
+
+### 1.1.9（已完成）
+
+- 数据更新到 26.24：
+  - `build_dataset.py` 重跑：DDragon 16.24.1，veyra 统计 2026-12-11，英雄 173、海克斯 235；
+  - 新增 `电涌力场`（id 2134，棱彩；官方描述/图标已下载）；`豪猪` 数据保留（id 2139）；
+  - `meta.json` patch 改为 26.24，来源增加官方 26.24 公告与 aramkit 公开页交叉核对；
+  - `patch_notes.json` 改为 26.24，列英雄增强/削弱、海斗符文、经典模式、赛季末安排；
+  - `balance_changes.json` 版本 26.24，写入 9 条海斗符文增强/削弱/重做；26.23 的 10 条海斗英雄承伤/伤害调整继续沿用。
+- `豪猪` OCR 修复（`_augment_read`）：
+  - 标题宽度下限 1.2% → 0.5%，4K 下两字名不再被滤掉；
+  - 精确短名质量门槛 0.50 → 0.30；
+  - 单张精确短名允许返回候选；`_on_ocr` 允许单张候选显示；
+  - 别名 `豪诸→豪猪`、`电力涌场/电涌立场→电涌力场`；
+  - 回归新增：4K 单张 `豪猪`、三张同排 `豪猪`、`电力涌场`/`豪诸` 别名。
+- 海克斯榜行增加增强/削弱/重做标记（▲/▼/◆），数据来自 `balance_changes.augments`。
+- 回归 31 项通过；数据文件已由构建脚本重写。
+- 交付：`release/HexVect_Windows_v1.1.9.zip`（SHA256 `6BC33C2C11C36AEF5BC86FCFAB7BCCBBFF7E0109383D376BBF0B2380C9838078`）；
+  目录版 `release/HexVect_Windows_1.1.9/HexVect/`，开发态 `dist/HexVect/`。
+- 回退点：git 标签 `v1.1.8`、`v1.1.7` … `v1.0.105`；对应目录版和 zip 均保留。
 
 ### 1.1.8（已完成）
 
@@ -308,7 +328,7 @@ E:\HaiDouAssistant
 不解析封包、不改客户端文件、不做反作弊对抗。不要删除用户数据目录
 %APPDATA%\HexVect，也不要直接删除 dist/release/_stale_builds。
 
-当前版本 1.1.8，当前任务是：
+当前版本 1.1.9，当前任务是：
 【在这里写你要它做的事】
 
 工作流程：
