@@ -16,6 +16,7 @@ class OverlayPlan:
     augments: bool = False
     shop: bool = False
     post: bool = False
+    game: bool = False          # 局内左侧综合侧栏（键位/召唤师技能/套路）
 
 
 def plan_overlays(
@@ -74,4 +75,15 @@ def plan_overlays(
     # 把商店永久压住（1.1.0 开启真实置位后暴露）。
     if augments or champ or post:
         shop = False
-    return OverlayPlan(champ=champ, augments=augments, shop=shop, post=post)
+    # 局内侧栏只在对局内出现；选人阶段仍由 ChampSelectOverlay 负责
+    # 队友/备战席，避免两个左侧浮层叠在一起。phase 偶发空包但已有英雄时
+    # 继续显示，避免侧栏闪一下消失。
+    game_phase = phase in ("InProgress", "Reconnect") or (
+        phase in ("", "None") and bool(st.get("champion_id")) and not champ
+    )
+    game = bool(
+        getattr(overlay, "game_panel", False)
+        and connected
+        and game_phase
+    )
+    return OverlayPlan(champ=champ, augments=augments, shop=shop, post=post, game=game)

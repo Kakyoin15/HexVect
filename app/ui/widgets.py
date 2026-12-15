@@ -286,12 +286,14 @@ class MiniTag(QWidget):
 class TierBadge(QWidget):
     """S/A/B/C/D 档位徽章。"""
 
-    def __init__(self, tier: str = "B", size: int = 24, parent: Optional[QWidget] = None, filled: bool = True) -> None:
+    def __init__(self, tier: str = "B", size: int = 24, parent: Optional[QWidget] = None,
+                 filled: bool = True, color: Optional[str] = None) -> None:
         super().__init__(parent)
         tier = "S" if str(tier or "").upper() == "S+" else (tier or "-")
         self.tier = tier
         self._size = size
         self._filled = filled
+        self._color_override = color
         self.setFixedSize(size, size)
 
     def set_tier(self, tier: str) -> None:
@@ -301,7 +303,7 @@ class TierBadge(QWidget):
     def paintEvent(self, e):  # noqa: ANN001
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        col = _c(TIER_COLORS.get(self.tier, "#6B7A90"))
+        col = _c(self._color_override or TIER_COLORS.get(self.tier, "#6B7A90"))
         rect = QRectF(0.5, 0.5, self._size - 1, self._size - 1)
         if self._filled:
             bg = QColor(col)

@@ -1,13 +1,13 @@
 # Codebuddy 接手说明
 
-最后更新：2026-12-11 · 当前版本：**1.1.9**
+最后更新：2026-12-11 · 当前版本：**1.2.0**
 
 ## 0. 最重要的事
 
 - **项目根目录是 `E:\HaiDouAssistant`**，不是 WorkBuddy 的 space 目录
   （`C:\Users\86130\WorkBuddy\spaces\2026_12_01_14-29-25` 只是会话工作区，不是源码）。
-- 版本号在 `app/core/paths.py` 的 `VERSION`，当前为 `1.1.9`。
-- 项目已建立 git：基线提交 `6bf8e02`，回退标签 `v1.0.105`、`v1.1.0` … `v1.1.8`。改代码前先确认 `git status` 干净；出问题用 `git diff` / `git checkout v1.0.105` 回退。
+- 版本号在 `app/core/paths.py` 的 `VERSION`，当前为 `1.2.0`。
+- 项目已建立 git：基线提交 `6bf8e02`，回退标签 `v1.0.105`、`v1.1.0` … `v1.1.9`。改代码前先确认 `git status` 干净；出问题用 `git diff` / `git checkout v1.0.105` 回退。
 - **不要删除**：
   - `%APPDATA%\HexVect\`：用户设置、战绩、日志、截图。
   - `release/`、`dist/`：给用户的分发包。
@@ -85,6 +85,29 @@ python app/tools/build_dataset.py
   - 重识别 0.4s，balanced/quality 下 InGame 轮询约 100ms。
 - 用一张 2560×1440 的真实三选一截图测试，3 张名字全部识别正确。
 - 回归新增“描述行不能生成候选”断言。
+
+### 1.2.0（已完成）
+
+- 新增 `app/ui/overlay/gamepanel.py`：局内左侧综合侧栏（仅 InProgress/Reconnect）。
+  - 顶部「键位与召唤师技能」：键位偏好、胜率/选取率/收益率三条推荐；开黑队友金色名字标签；
+  - 下方「套路与数据」：流派、配套海克斯、核心/联动装备件数与名字；关键海克斯金框金字 ★ 高亮；「套路/海克斯」页签可点。
+  - `HudManager` 新增 `game` 属性/预览/关闭/透明度；`overlay_policy.OverlayPlan.game`；`OverlaySettings.game_panel` 默认开。
+  - 选人阶段不显示该侧栏，避免和底部 ChampSelectOverlay 重叠；选人浮层继续负责队友/备战席。
+- 新增 `app/services/playstyles.py`：
+  - 用 `hero_details.pairs` 生成流派；核心海克斯按英雄专属 rank/胜率选；
+  - 装备 = `core_builds` + `hero_builds.core` + 该组合的 `itemLinks` 去重；
+  - 已选海克斯只高亮第一条命中的套路；组合不足时用单海克斯补。
+- `app/services/builds.py` 新增 `spell_stats/recommend_spells/spell_name`：
+  - 本地 `history` 的 spell1/spell2 聚合；收益率 = 组合胜率 - 同样本总体胜率；
+  - 本英雄 ≥12 局且组合 ≥3 局用本英雄；否则全对局（≥3% 且 ≥20 人次）；无样本按近战/远程/辅助给默认组合。
+- 设置页「键位」改为「键位与召唤师技能」，键位偏好下方展示全局技能推荐（同板块）。
+- 备战席：`TierBadge` 支持颜色覆盖；`champselect._bench_tier_color` S=#FFD54A 黄、A=#E7B04A 金、B/C/D=#8A93A3 灰；无卡面 OCR 时备战席取 5 个。
+- `session` 在 InProgress 保留 `premade_groups`，供局内侧栏继续标开黑；End/新选人清空。
+- 回归新增：局内侧栏显示策略/套路关键海克斯/召唤师技能字段、备战席颜色；共 33 项。
+- 视觉验证：局内侧栏套路页/海克斯页、开黑标签、设置-键位与召唤师技能、备战席 5 档颜色截图均正常。
+- 交付：`release/HexVect_Windows_v1.2.0.zip`（SHA256 `9B730BDC7C4FB2EC12F55E1C57A78855619E7FF8751745F944AA5A32FB1B487F`）；
+  目录版 `release/HexVect_Windows_1.2.0/HexVect/`，开发态 `dist/HexVect/`。
+- 回退点：git 标签 `v1.1.9`、`v1.1.8` … `v1.0.105`；对应目录版和 zip 均保留。
 
 ### 1.1.9（已完成）
 
@@ -328,7 +351,7 @@ E:\HaiDouAssistant
 不解析封包、不改客户端文件、不做反作弊对抗。不要删除用户数据目录
 %APPDATA%\HexVect，也不要直接删除 dist/release/_stale_builds。
 
-当前版本 1.1.9，当前任务是：
+当前版本 1.2.0，当前任务是：
 【在这里写你要它做的事】
 
 工作流程：

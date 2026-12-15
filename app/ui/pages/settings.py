@@ -16,7 +16,7 @@ from ...core.theme import ACCENTS, PALETTES
 from ...services.dataset import get_dataset
 from ...services.session import GameSession
 from ..widgets import (
-    Chip, HLine, Label, PageHeader, Panel, Segmented, T, ToggleSwitch, clear_layout, toast,
+    Chip, HLine, Label, PageHeader, Panel, Segmented, T, ToggleSwitch, clear_layout, fmt_pct, toast,
 )
 
 
@@ -430,7 +430,7 @@ class SettingsPage(QWidget):
 
     # ------------------------------------------------------------ 键位
     def _flash(self) -> Section:
-        sec = Section("键位", "只生效一次")
+        sec = Section("键位与召唤师技能", "键位偏好 + 本地样本推荐")
         seg = Segmented(["D 闪", "F 闪"], 0 if self.s.flash.main_key.upper() == "D" else 1)
         seg.changed.connect(lambda i: self._set_flash("main_key", "D" if i == 0 else "F"))
         sec.box.addWidget(SettingRow("主闪现键", "另一个键位留给雪球/疾跑", seg))
@@ -442,6 +442,35 @@ class SettingsPage(QWidget):
         s2 = ToggleSwitch(self.s.flash.apply_ranged)
         s2.toggled.connect(lambda on: self._set_flash("apply_ranged", on))
         sec.box.addWidget(SettingRow("远程：闪现 + 疾跑", "法师/射手等远程定位", s2))
+        try:
+            from ...services.builds import recommend_spells
+
+            info = recommend_spells(None, 3, None)
+            box = QWidget()
+            bl = QVBoxLayout(box)
+            bl.setContentsMargins(0, 2, 0, 2)
+            bl.setSpacing(4)
+            head = "全对局样本" if info.get("scope") == "all" else "通用推荐"
+            bl.addWidget(Label(f"召唤师技能推荐 · {head}（{info.get('games', 0)} 人次）", 10, 600, T().text2))
+            for i, row in enumerate(info.get("rows") or []):
+                hl = QHBoxLayout()
+                hl.setSpacing(8)
+                hl.addWidget(Label(str(row.get("label") or ""), 10, 700 if i == 0 else 500,
+                                   "#E7B04A" if i == 0 else T().text2))
+                if row.get("wr") is None:
+                    metrics = "本地样本不足，按英雄定位给通用组合"
+                else:
+                    metrics = (
+                        f"胜率 {fmt_pct(row.get('wr'), 1)} · 选取 {fmt_pct(row.get('pr'), 1)}"
+                        f" · 收益 {float(row.get('ret') or 0) * 100:+.1f}%"
+                    )
+                ml = Label(metrics, 9, 400, T().text3)
+                ml.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+                hl.addWidget(ml, 1)
+                bl.addLayout(hl)
+            sec.box.addWidget(box)
+        except Exception:  # noqa: BLE001
+            pass
         sec.box.addWidget(
             Label("说明：游戏内召唤师技能无法通过官方接口修改，本项只记录你的偏好并在浮层提示，不会自动改客户端设置。", 9, 400, T().text3)
         )
@@ -459,6 +488,7 @@ class SettingsPage(QWidget):
             ("champ_select", "选人阶段浮层", "候选英雄卡片、队友近期表现、开黑高亮"),
             ("augments", "海克斯三选一浮层", "优先级、胜率、选取率、组合"),
             ("shop", "商店出装浮层", "按已选海克斯推荐四个页签"),
+            ("game_panel", "局内左侧栏", "键位/召唤师技能推荐 + 套路与配套海克斯；仅对局内显示"),
             ("post_game", "赛后浮层", "点赞与返回房间"),
             ("compact", "紧凑模式", "更小的卡片与更少的文字"),
             ("click_through", "点击穿透（推荐）", "浮层不拦截鼠标；关闭后可点击卡片"),

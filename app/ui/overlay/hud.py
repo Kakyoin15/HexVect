@@ -20,6 +20,7 @@ from .augments import AugmentOverlay
 from .base import OverlayWindow
 from .champselect import ChampSelectOverlay
 from .champ_hints import ChampHintsOverlay
+from .gamepanel import GameSideOverlay
 from .shop import ShopOverlay
 
 
@@ -126,6 +127,7 @@ class HudManager(QObject):
         self._hints: Optional[ChampHintsOverlay] = None
         self._aug: Optional[AugmentOverlay] = None
         self._shop: Optional[ShopOverlay] = None
+        self._game: Optional[GameSideOverlay] = None
         self._post: Optional[PostGameOverlay] = None
         self._enabled = True
         self._last_st: Dict[str, Any] = {}
@@ -184,6 +186,12 @@ class HudManager(QObject):
         if self._shop is None:
             self._shop = ShopOverlay(self.s, self.session)
         return self._shop
+
+    @property
+    def game(self) -> GameSideOverlay:
+        if self._game is None:
+            self._game = GameSideOverlay(self.s, self.session)
+        return self._game
 
     @property
     def post(self) -> PostGameOverlay:
@@ -261,6 +269,8 @@ class HudManager(QObject):
             self._hide(self._champ)
         if not plan.post and self._post is not None:
             self._hide(self._post)
+        if not plan.game and self._game is not None:
+            self._hide(self._game)
         if self._hints is not None:
             self._hide(self._hints)
 
@@ -285,6 +295,15 @@ class HudManager(QObject):
                     self._champ.reset()
                 except Exception as exc:  # noqa: BLE001
                     self._overlay_error("champ.reset", exc)
+
+        if plan.game:
+            try:
+                self.game.set_state(st, self._players_from_state(st))
+                if not self.game.isVisible():
+                    self.game.anchor_panel()
+                self._show(self.game)
+            except Exception as exc:  # noqa: BLE001
+                self._overlay_error("gamepanel", exc)
 
         if plan.augments:
             try:
@@ -503,16 +522,16 @@ class HudManager(QObject):
                 self.on_state(self._last_st)
 
     def apply_settings(self) -> None:
-        # 选人、商店、结算都有可点击控件，必须接收鼠标；只有海克斯浮层保持穿透。
-        interactive = (self._champ, self._shop, self._post)
-        for ov in (self._champ, self._aug, self._shop, self._post):
+        # 选人、商店、结算、局内侧栏都有可点击控件，必须接收鼠标；只有海克斯浮层保持穿透。
+        interactive = (self._champ, self._shop, self._post, self._game)
+        for ov in (self._champ, self._aug, self._shop, self._post, self._game):
             if ov is not None:
                 ov.setWindowOpacity(max(0.3, self.s.overlay.opacity / 100))
                 ov.set_click_through(False if ov in interactive else self.s.overlay.click_through)
                 ov.reposition()
 
     def close_all(self) -> None:
-        for ov in (self._champ, self._hints, self._aug, self._shop, self._post):
+        for ov in (self._champ, self._hints, self._aug, self._shop, self._post, self._game):
             if ov is not None:
                 ov.close()
 
@@ -568,6 +587,10 @@ class HudManager(QObject):
             self.post.info.setText("演示：点赞 / 再来一局 按钮")
             self.post.anchor_bottom()
             self._show(self.post)
+        elif key == "game":
+            self.game.set_state(st, self._players_from_state(st))
+            self.game.anchor_panel()
+            self._show(self.game)
 
     def preview_all(self, suffix: str = "") -> None:
         """截图用：依次显示并抓图。"""
@@ -576,13 +599,13 @@ class HudManager(QObject):
 
         out = paths.user_dir() / "shots"
         out.mkdir(exist_ok=True)
-        for key in ("champ", "aug", "shop"):
+        for key in ("champ", "game", "aug", "shop"):
             self.preview(key)
             # 新加入的卡片/条目要等一次布局才有 geometry；旧实现立刻 grab()，
             # 商店预览经常抓到空白列表（实际游戏里有内容）。
             for _ in range(5):
                 QApplication.processEvents()
-            for ov in (self._champ, self._aug, self._shop):
+            for ov in (self._champ, self._game, self._aug, self._shop):
                 if ov is not None and ov.isVisible():
                     ov.grab().save(str(out / f"{key}{suffix}.png"))
         self.close_all()

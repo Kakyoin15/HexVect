@@ -670,6 +670,55 @@ def check_short_augment_ocr() -> None:
     assert by_name["豪猪"] in read("豪诸", 30, 0.4)
 
 
+def check_gamepanel_and_playstyles() -> None:
+    """局内侧栏：只在局内显示；套路的关键海克斯/装备/召唤师技能字段完整。"""
+    import types
+
+    from app.services.overlay_policy import plan_overlays
+    from app.services.builds import recommend_spells
+    from app.services.dataset import get_dataset
+    from app.services.playstyles import build_playstyles, champion_augments
+
+    ov = types.SimpleNamespace(
+        champ_select=True, augments=True, shop=True, post_game=True, game_panel=True
+    )
+    p = plan_overlays({"phase": "InProgress", "connected": True, "champion_id": 157}, ov)
+    assert p.game and not p.champ
+    p2 = plan_overlays({"phase": "ChampSelect", "connected": True}, ov)
+    assert p2.champ and not p2.game, "game side panel must not stack on champ select"
+    p3 = plan_overlays({"phase": "InProgress", "connected": False, "champion_id": 157}, ov)
+    assert not p3.game
+
+    ds = get_dataset()
+    ps = build_playstyles(ds, 157, [3048], 4)
+    assert len(ps) >= 3, ps
+    for row in ps:
+        assert row["title"] and row["augs"]
+        keys = [a for a in row["augs"] if a.get("key")]
+        assert len(keys) == 1, "exactly one critical augment per playstyle"
+        assert row["item_count"] >= 0
+    assert ps[0].get("picked"), "picked augment should highlight one playstyle"
+    augs = champion_augments(ds, 157, 6)
+    assert len(augs) >= 4 and augs[0].get("name")
+
+    info = recommend_spells(157, 3, ds.champ(157))
+    rows = info.get("rows") or []
+    assert 1 <= len(rows) <= 3, info
+    assert rows[0].get("label") and " + " in rows[0]["label"]
+    if rows[0].get("wr") is not None:
+        assert rows[0].get("pr") is not None and rows[0].get("ret") is not None
+
+
+def check_bench_tier_colors() -> None:
+    """备战席强度色：S 黄、A 金，B/C/D 灰。"""
+    from app.ui.overlay.champselect import _bench_tier_color
+
+    assert _bench_tier_color("S") == "#FFD54A"
+    assert _bench_tier_color("A") == "#E7B04A"
+    for t in ("B", "C", "D", "-"):
+        assert _bench_tier_color(t) == "#8A93A3"
+
+
 def check_ocr_tag_priority() -> None:
     """海克斯卡必须排在商店大图前面，否则卡出现时会被商店 OCR 压后。"""
     from app.services.ocr import OcrWorker
@@ -929,6 +978,8 @@ def main() -> int:
     check_counter_items()
     check_premade_inference()
     check_short_augment_ocr()
+    check_gamepanel_and_playstyles()
+    check_bench_tier_colors()
     check_augment_slots_ok()
     check_screen_downscale()
     check_lite_mode_threshold()

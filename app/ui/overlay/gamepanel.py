@@ -1,0 +1,373 @@
+"""游戏内侧栏：键位 + 召唤师技能推荐 + 套路/海克斯数据。
+
+默认只在 InProgress/Reconnect 显示，位置左上；商店在右，海克斯三选一在中，
+互不遮挡。面板内容全部来自本地战绩与随包离线数据。
+"""
+from __future__ import annotations
+
+from typing import Any, Dict, List, Optional
+
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
+
+from ...core.config import Settings
+from ...core.theme import TIER_COLORS
+from ...services.builds import recommend_spells
+from ...services.dataset import get_dataset
+from ...services.playstyles import build_playstyles, champion_augments
+from ...services.session import GameSession
+from ..icons import get_icons
+from ..widgets import AugIcon, Avatar, Chip, HLine, Label, T, TierBadge, clear_layout, fmt_pct
+from .base import OverlayWindow
+
+GOLD = "#E7B04A"
+
+
+def _tag(text: str, key: bool = False) -> QLabel:
+    lb = Label(text, 8, 700 if key else 400, GOLD if key else T().text3)
+    lb.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+    if key:
+        lb.setStyleSheet(
+            f"color: {GOLD}; border: 1px solid rgba(231,176,74,0.62);"
+            " border-radius: 6px; padding: 2px 5px; background: rgba(231,176,74,0.12);"
+        )
+    else:
+        lb.setStyleSheet(
+            f"color: {T().text3}; border: 1px solid {T().line};"
+            f" border-radius: 6px; padding: 2px 5px; background: {T().bg3};"
+        )
+    return lb
+
+
+class GameSideOverlay(OverlayWindow):
+    def __init__(self, settings: Settings, session: GameSession) -> None:
+        super().__init__(settings, session, "gamepanel")
+        self.ds = get_dataset()
+        self.icons = get_icons(settings.perf()["icon_download"])
+        self.tab = "play"
+        self.champ: Optional[Dict[str, Any]] = None
+        self._champ_key = -1
+        self._style_key: tuple = ()
+        self._picked_cache: tuple = ()
+        self._playstyles: List[Dict[str, Any]] = []
+        self._augs: List[Dict[str, Any]] = []
+        self._spell_info: Dict[str, Any] = {"rows": [], "scope": "none", "games": 0}
+        self._players: List[Dict[str, Any]] = []
+        self._premade_groups: List[Any] = []
+        self._team_key: tuple = ()
+        self._refit_timer = QTimer(self)
+        self._refit_timer.setSingleShot(True)
+        self._refit_timer.setInterval(0)
+        self._refit_timer.timeout.connect(self.anchor_panel)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(10, 8, 10, 10)
+        lay.setSpacing(5)
+
+        # ---- 键位 + 召唤师技能
+        head = QHBoxLayout()
+        head.setSpacing(5)
+        head.addWidget(Label("键位与召唤师技能", 11, 700, T().text))
+        head.addStretch(1)
+        self.scope_chip = Chip("本地样本", T().text3, T().bg3, size=7)
+        self.scope_chip.setFixedHeight(20)
+        head.addWidget(self.scope_chip)
+        lay.addLayout(head)
+
+        self.key_lbl = Label("", 10, 700, GOLD)
+        lay.addWidget(self.key_lbl)
+        self.spell_box = QVBoxLayout()
+        self.spell_box.setContentsMargins(0, 0, 0, 0)
+        self.spell_box.setSpacing(3)
+        lay.addLayout(self.spell_box)
+        self.team_row = QWidget()
+        self.team_lay = QHBoxLayout(self.team_row)
+        self.team_lay.setContentsMargins(0, 1, 0, 1)
+        self.team_lay.setSpacing(4)
+        self.team_row.hide()
+        lay.addWidget(self.team_row)
+        lay.addWidget(HLine())
+
+        # ---- 套路与数据
+        chead = QHBoxLayout()
+        chead.setSpacing(6)
+        self.c_avatar = Avatar(28, 8)
+        chead.addWidget(self.c_avatar)
+        ccol = QVBoxLayout()
+        ccol.setSpacing(0)
+        self.c_name = Label("-", 11, 700, T().text)
+        self.c_name.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        ccol.addWidget(self.c_name)
+        self.c_sub = Label("", 8, 400, T().text3)
+        ccol.addWidget(self.c_sub)
+        chead.addLayout(ccol, 1)
+        self.c_tier = TierBadge("-", 20)
+        chead.addWidget(self.c_tier, 0, Qt.AlignmentFlag.AlignVCenter)
+        lay.addLayout(chead)
+
+        tabs = QHBoxLayout()
+        tabs.setSpacing(5)
+        self.tab_play = Chip("套路", T().accent, T().accent_soft, size=9)
+        self.tab_aug = Chip("海克斯", T().text3, T().bg3, size=9)
+        for c in (self.tab_play, self.tab_aug):
+            c.setFixedHeight(22)
+            c.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.tab_play.mouseReleaseEvent = lambda e: self._set_tab("play")  # type: ignore[assignment]
+        self.tab_aug.mouseReleaseEvent = lambda e: self._set_tab("aug")  # type: ignore[assignment]
+        tabs.addWidget(self.tab_play)
+        tabs.addWidget(self.tab_aug)
+        tabs.addStretch(1)
+        lay.addLayout(tabs)
+
+        self.style_box = QVBoxLayout()
+        self.style_box.setContentsMargins(0, 0, 0, 0)
+        self.style_box.setSpacing(4)
+        lay.addLayout(self.style_box)
+
+    # ---------------------------------------------------------------- state
+    def set_state(self, st: Dict[str, Any], players: Optional[List[Dict[str, Any]]] = None) -> None:
+        cid = int(st.get("champion_id") or 0)
+        picked = tuple(int(x) for x in (st.get("picked") or []) if int(x or 0))
+        if cid != self._champ_key:
+            self._champ_key = cid
+            self.champ = self.ds.champ(cid) if cid else None
+            self._render_spells()
+            self._render_champion()
+        self._players = list(players or [])
+        self._premade_groups = list(st.get("premade_groups") or [])
+        tkey = (
+            tuple((p.get("name"), p.get("premade"), p.get("summoner_id")) for p in self._players),
+            tuple(tuple(int(x) for x in g) for g in self._premade_groups),
+        )
+        if tkey != self._team_key:
+            self._team_key = tkey
+            self._render_team()
+            self._refit_timer.start(0)
+        key = (cid, picked, self.tab)
+        if key == self._style_key:
+            return
+        self._style_key = key
+        self._render_style(picked)
+        # 切换页签/已选海克斯后内容高度会变，等布局稳定后再收紧窗口；
+        # 否则立即 fit 会沿用旧高度把新列表压扁。
+        self._refit_timer.start(0)
+
+    def reset(self) -> None:
+        self._champ_key = -1
+        self._style_key = ()
+        self._team_key = ()
+
+    def _render_team(self) -> None:
+        clear_layout(self.team_lay)
+        groups = [set(int(x) for x in g) for g in self._premade_groups if g]
+        premade: List[str] = []
+        for p in self._players:
+            name = str(p.get("name") or "")
+            if not name or name.startswith("队友数据加载中"):
+                continue
+            sid = int(p.get("summoner_id") or 0)
+            if p.get("premade") is not None or any(sid and sid in g for g in groups):
+                premade.append(name)
+        if not premade:
+            self.team_row.hide()
+            return
+        self.team_lay.addWidget(Label("开黑", 8, 700, GOLD))
+        for name in premade[:3]:
+            self.team_lay.addWidget(Chip(name, GOLD, "rgba(231,176,74,0.14)", size=8))
+        if len(premade) > 3:
+            self.team_lay.addWidget(Label(f"+{len(premade) - 3}", 8, 600, T().text3))
+        self.team_lay.addStretch(1)
+        self.team_row.show()
+
+    def _set_tab(self, tab: str) -> None:
+        if tab == self.tab:
+            return
+        self.tab = tab
+        self._style_key = ()
+        self._render_style(self._picked_cache)
+        self._refit_timer.start(0)
+
+    def _render_tabs(self) -> None:
+        active, idle = T().accent, T().text3
+        self.tab_play.set_style(f"套路 {len(self._playstyles)}", active if self.tab == "play" else idle,
+                                T().accent_soft if self.tab == "play" else T().bg3)
+        self.tab_aug.set_style("海克斯", active if self.tab == "aug" else idle,
+                               T().accent_soft if self.tab == "aug" else T().bg3)
+
+    def _render_spells(self) -> None:
+        clear_layout(self.spell_box)
+        champ = self.champ or {}
+        main_key = str(self.s.flash.main_key or "D").upper()
+        other_key = "F" if main_key == "D" else "D"
+        secondary = "雪球" if str(champ.get("rangeType") or "") == "melee" else "疾跑"
+        self.key_lbl.setText(f"{main_key} 闪现   ·   {other_key} {secondary}")
+
+        info = recommend_spells(int(champ.get("id") or 0) or None, 3, champ)
+        self._spell_info = info
+        scope = info.get("scope")
+        if scope == "champion":
+            self.scope_chip.set_style(f"本英雄样本 {info.get('games', 0)}", T().text3, T().bg3)
+        elif scope == "all":
+            self.scope_chip.set_style(f"全对局样本 {info.get('games', 0)}", T().text3, T().bg3)
+        else:
+            self.scope_chip.set_style("通用推荐", T().text3, T().bg3)
+
+        for i, row in enumerate(info.get("rows") or []):
+            self.spell_box.addWidget(self._spell_row(row, first=i == 0))
+
+    def _spell_row(self, row: Dict[str, Any], first: bool = False) -> QWidget:
+        w = QWidget()
+        if first:
+            w.setObjectName("SpellFirst")
+            w.setStyleSheet(
+                "QWidget#SpellFirst { border: 1px solid rgba(231,176,74,0.55); border-radius: 7px;"
+                " background: rgba(231,176,74,0.09); }"
+            )
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(6, 3, 6, 3)
+        lay.setSpacing(1)
+        top = QHBoxLayout()
+        top.setSpacing(4)
+        top.addWidget(Label(str(row.get("label") or ""), 10, 700, GOLD if first else T().text2))
+        if first:
+            top.addWidget(Chip("推荐", GOLD, "rgba(231,176,74,0.16)", size=7))
+        top.addStretch(1)
+        lay.addLayout(top)
+        if row.get("wr") is None:
+            metrics = "本地样本不足，先按英雄定位给通用组合"
+            color = T().text3
+        else:
+            metrics = (
+                f"胜率 {fmt_pct(row.get('wr'), 1)}  ·  选取 {fmt_pct(row.get('pr'), 1)}"
+                f"  ·  收益 {float(row.get('ret') or 0) * 100:+.1f}%"
+            )
+            color = T().text2
+        lb = Label(metrics, 8, 400, color)
+        lb.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        lay.addWidget(lb)
+        return w
+
+    def _render_champion(self) -> None:
+        champ = self.champ or {}
+        cid = int(champ.get("id") or 0)
+        if not cid:
+            self.c_name.setText("等待英雄数据")
+            self.c_sub.setText("")
+            self.c_tier.set_tier("-")
+            self.c_avatar.set(None, "?", "")
+            return
+        self.c_avatar.set(self.icons.champion(cid, 60), champ.get("name") or "?", champ.get("tier") or "")
+        self.c_name.setText(str(champ.get("name") or "-"))
+        self.c_sub.setText(
+            f"胜率 {fmt_pct(champ.get('wr'), 1)} · 第 {champ.get('rank') or '-'} 名"
+        )
+        self.c_tier.set_tier(champ.get("tier") or "-")
+
+    def _render_style(self, picked: tuple) -> None:
+        self._picked_cache = picked
+        cid = int((self.champ or {}).get("id") or 0)
+        clear_layout(self.style_box)
+        if not cid:
+            self.style_box.addWidget(Label("选到英雄后显示套路与海克斯", 9, 400, T().text3))
+            return
+        self._playstyles = build_playstyles(self.ds, cid, list(picked), 4)
+        self._augs = champion_augments(self.ds, cid, 6)
+        self._render_tabs()
+        if self.tab == "play":
+            if not self._playstyles:
+                self.style_box.addWidget(Label("样本不足，暂无套路数据", 9, 400, T().text3))
+            for ps in self._playstyles:
+                self.style_box.addWidget(self._playstyle_row(ps))
+        else:
+            if not self._augs:
+                self.style_box.addWidget(Label("样本不足，暂无海克斯数据", 9, 400, T().text3))
+            for i, a in enumerate(self._augs):
+                self.style_box.addWidget(self._augment_row(a, key=(i == 0)))
+
+    def _playstyle_row(self, ps: Dict[str, Any]) -> QWidget:
+        w = QWidget()
+        picked = bool(ps.get("picked"))
+        if picked:
+            w.setObjectName("PlayPicked")
+            w.setStyleSheet(
+                "QWidget#PlayPicked { border: 1px solid rgba(231,176,74,0.45); border-radius: 8px;"
+                " background: rgba(231,176,74,0.06); }"
+            )
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(7, 5, 7, 5)
+        lay.setSpacing(3)
+        head = QHBoxLayout()
+        head.setSpacing(5)
+        title = Label(str(ps.get("title") or ""), 10, 700, T().text)
+        title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        head.addWidget(title, 1)
+        if picked:
+            head.addWidget(Chip("已选", GOLD, "rgba(231,176,74,0.16)", size=7))
+        else:
+            head.addWidget(Chip("局内推荐", T().accent, T().accent_soft, size=7))
+        lay.addLayout(head)
+        tags = QHBoxLayout()
+        tags.setSpacing(4)
+        for a in ps.get("augs") or []:
+            tags.addWidget(_tag(("★ " if a.get("key") else "") + str(a.get("name") or ""), bool(a.get("key"))))
+        tags.addStretch(1)
+        lay.addLayout(tags)
+        items = ps.get("items") or []
+        item_names = [str(i.get("name") or "") for i in items[:3] if i.get("name")]
+        if item_names:
+            extra = f" +{len(items) - 3}" if len(items) > 3 else ""
+            txt = f"{ps.get('item_count', len(items))} 件装备：{' / '.join(item_names)}{extra}"
+        else:
+            txt = f"{ps.get('item_count', 0)} 件装备"
+        meta = Label(txt, 8, 400, T().text3)
+        meta.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        lay.addWidget(meta)
+        return w
+
+    def _augment_row(self, a: Dict[str, Any], key: bool = False) -> QWidget:
+        w = QWidget()
+        lay = QHBoxLayout(w)
+        lay.setContentsMargins(4, 2, 4, 2)
+        lay.setSpacing(6)
+        ic = AugIcon(24)
+        ic.set_augment(a, self.icons)
+        lay.addWidget(ic)
+        col = QVBoxLayout()
+        col.setSpacing(0)
+        nm = Label(str(a.get("name") or ""), 9, 700 if key else 600, GOLD if key else T().text2)
+        nm.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        col.addWidget(nm)
+        sub = f"胜率 {fmt_pct(a.get('wr'), 1)}"
+        if a.get("tier"):
+            sub += f" · {a.get('tier')}"
+        if a.get("rank"):
+            sub += f" · 第 {a.get('rank')} 关键"
+        col.addWidget(Label(sub, 8, 400, T().text3))
+        lay.addLayout(col, 1)
+        return w
+
+    # ---------------------------------------------------------------- anchor
+    def _apply_width(self) -> None:
+        sw = self.screen_rect()[2]
+        w = max(300, min(390, int(sw * 0.235)))
+        self.setFixedWidth(w)
+
+    def anchor_panel(self) -> None:
+        self._apply_width()
+        for sub in (self.spell_box, self.style_box):
+            try:
+                sub.invalidate()
+                sub.activate()
+            except Exception:  # noqa: BLE001
+                pass
+        lay = self.layout()
+        if lay is not None:
+            lay.invalidate()
+            lay.activate()
+        self.anchor(0.008, 0.10, 0.235, 0.0)
+        self.fit_content(0.82, 180)
+        self.reposition()
+
+    def show_overlay(self) -> None:
+        self.set_click_through(False)
+        super().show_overlay()

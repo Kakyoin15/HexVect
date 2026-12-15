@@ -562,7 +562,7 @@ class GameSession(QObject):
             self.st.offer_ids = []
             self.st.timer = 0
             self.st.pick_locked = False
-            self.st.premade_groups = []
+            # 选人阶段识别出的开黑分组保留到本局结束，局内侧栏继续标注。
         elif phase in ("EndOfGame", "PreEndOfGame", "WaitingForStats"):
             self.st.bench = []
             self.st.offer_ids = []

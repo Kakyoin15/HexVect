@@ -63,6 +63,7 @@ class OverlaySettings:
     champ_select: bool = True
     augments: bool = True
     shop: bool = True
+    game_panel: bool = True              # 局内左侧：键位/召唤师技能 + 套路海克斯
     post_game: bool = True
     champion_cards: bool = True          # 候选英雄卡片数据层
     click_through: bool = True           # 默认穿透，不抢鼠标

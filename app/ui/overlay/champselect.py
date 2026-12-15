@@ -25,6 +25,16 @@ def _wr_font(wr) -> str:
     return GOLD if isinstance(wr, (int, float)) and wr >= 0.55 else T().text2
 
 
+def _bench_tier_color(tier) -> str:
+    """备战席强度：S 黄色、A 金色高亮，B/C/D 一律灰色。"""
+    t = str(tier or "").upper()
+    if t in ("S", "S+"):
+        return "#FFD54A"
+    if t == "A":
+        return "#E7B04A"
+    return "#8A93A3"
+
+
 class CandidateCard(QWidget):
     def __init__(self, champ: Dict[str, Any], icons, onclick, parent: Optional[QWidget] = None,
                  primary: bool = False, mode: str = "pick") -> None:
@@ -48,7 +58,7 @@ class CandidateCard(QWidget):
         top.setSpacing(5)
         top.addWidget(Label(champ["name"], 11, 600,
                             GOLD if (primary or _wr_font(champ.get("wr")) == GOLD) else T().text2))
-        top.addWidget(TierBadge(champ.get("tier") or "-", 15))
+        top.addWidget(TierBadge(champ.get("tier") or "-", 15, color=_bench_tier_color(champ.get("tier"))))
         if primary:
             top.addWidget(Chip("首选", "#E7B04A", "rgba(231,176,74,0.16)", size=7))
         top.addStretch(1)
@@ -200,7 +210,8 @@ class ChampSelectOverlay(OverlayWindow):
                         seen_ids.add(cid)
                         bench.append(c)
             elif not bench:
-                bench = list(client_bench)[:4]
+                # ARAM 备战席最多 5 个英雄；没有卡面 OCR 时把 5 个都列出来。
+                bench = list(client_bench)[:5]
         if not bench and my and getattr(self, "_last_bench", None):
             # 鼠标经过卡面/OCR 单帧空读：短暂沿用上一组候选，避免推荐框闪一下消失
             if time.monotonic() - getattr(self, "_last_bench_ts", 0.0) < 1.2:
@@ -257,7 +268,7 @@ class ChampSelectOverlay(OverlayWindow):
                                  GOLD if (recommended_now or _wr_font(my.get("wr")) == GOLD) else T().text2))
             col.addWidget(Label(f"胜率 {fmt_pct(my.get('wr'), 2)} · 选取 {fmt_pct(my.get('pr'), 1)}", 9, 500, _wr_font(my.get("wr"))))
             rl.addLayout(col, 1)
-            rl.addWidget(TierBadge(my.get("tier") or "-", 22))
+            rl.addWidget(TierBadge(my.get("tier") or "-", 22, color=_bench_tier_color(my.get("tier"))))
             if recommended_now:
                 rl.addWidget(Chip("首选推荐", "#E7B04A", "rgba(231,176,74,0.16)", size=8))
                 row.setObjectName("RecommendedRow")
