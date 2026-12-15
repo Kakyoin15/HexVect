@@ -88,11 +88,12 @@ python app/tools/build_dataset.py
 
 ### 1.2.0（已完成）
 
-- 新增 `app/ui/overlay/gamepanel.py`：局内左侧综合侧栏（仅 InProgress/Reconnect）。
+- 新增 `app/ui/overlay/gamepanel.py`：局内左侧综合侧栏（对局内贴左；选人阶段放到 ChampSelectOverlay 右侧 x=0.225，避免重叠）。
   - 顶部「键位与召唤师技能」：键位偏好、胜率/选取率/收益率三条推荐；开黑队友金色名字标签；
   - 下方「套路与数据」：流派、配套海克斯、核心/联动装备件数与名字；关键海克斯金框金字 ★ 高亮；「套路/海克斯」页签可点。
   - `HudManager` 新增 `game` 属性/预览/关闭/透明度；`overlay_policy.OverlayPlan.game`；`OverlaySettings.game_panel` 默认开。
-  - 选人阶段不显示该侧栏，避免和底部 ChampSelectOverlay 重叠；选人浮层继续负责队友/备战席。
+  - `OverlayPlan.game` 在 InProgress/Reconnect 和 ChampSelect 都为真；选人浮层负责队友/备战席，侧栏放右侧。
+  - `GameSideOverlay.anchor_panel(in_champ)`：选人 x=0.225，对局 x=0.008。
 - 新增 `app/services/playstyles.py`：
   - 用 `hero_details.pairs` 生成流派；核心海克斯按英雄专属 rank/胜率选；
   - 装备 = `core_builds` + `hero_builds.core` + 该组合的 `itemLinks` 去重；
@@ -105,7 +106,7 @@ python app/tools/build_dataset.py
 - `session` 在 InProgress 保留 `premade_groups`，供局内侧栏继续标开黑；End/新选人清空。
 - 回归新增：局内侧栏显示策略/套路关键海克斯/召唤师技能字段、备战席颜色；共 33 项。
 - 视觉验证：局内侧栏套路页/海克斯页、开黑标签、设置-键位与召唤师技能、备战席 5 档颜色截图均正常。
-- 交付：`release/HexVect_Windows_v1.2.0.zip`（SHA256 `9B730BDC7C4FB2EC12F55E1C57A78855619E7FF8751745F944AA5A32FB1B487F`）；
+- 交付：`release/HexVect_Windows_v1.2.0.zip`（SHA256 `42694D1A9786EA27A6B5BDC888F0D913A570CABB226B289119E3ED8ADACB98FB`）；
   目录版 `release/HexVect_Windows_1.2.0/HexVect/`，开发态 `dist/HexVect/`。
 - 回退点：git 标签 `v1.1.9`、`v1.1.8` … `v1.0.105`；对应目录版和 zip 均保留。
 

@@ -75,10 +75,10 @@ def plan_overlays(
     # 把商店永久压住（1.1.0 开启真实置位后暴露）。
     if augments or champ or post:
         shop = False
-    # 局内侧栏只在对局内出现；选人阶段仍由 ChampSelectOverlay 负责
-    # 队友/备战席，避免两个左侧浮层叠在一起。phase 偶发空包但已有英雄时
+    # 局内侧栏在对局内显示；选人阶段显示在选人浮层的右侧（不重叠），
+    # 这样选人时也能看到键位/召唤师技能/套路。phase 偶发空包但已有英雄时
     # 继续显示，避免侧栏闪一下消失。
-    game_phase = phase in ("InProgress", "Reconnect") or (
+    game_phase = phase in ("InProgress", "Reconnect") or champ or (
         phase in ("", "None") and bool(st.get("champion_id")) and not champ
     )
     game = bool(

@@ -55,6 +55,7 @@ class GameSideOverlay(OverlayWindow):
         self._players: List[Dict[str, Any]] = []
         self._premade_groups: List[Any] = []
         self._team_key: tuple = ()
+        self._in_champ = False
         self._refit_timer = QTimer(self)
         self._refit_timer.setSingleShot(True)
         self._refit_timer.setInterval(0)
@@ -352,7 +353,9 @@ class GameSideOverlay(OverlayWindow):
         w = max(300, min(390, int(sw * 0.235)))
         self.setFixedWidth(w)
 
-    def anchor_panel(self) -> None:
+    def anchor_panel(self, in_champ: Optional[bool] = None) -> None:
+        if in_champ is not None:
+            self._in_champ = bool(in_champ)
         self._apply_width()
         for sub in (self.spell_box, self.style_box):
             try:
@@ -364,7 +367,10 @@ class GameSideOverlay(OverlayWindow):
         if lay is not None:
             lay.invalidate()
             lay.activate()
-        self.anchor(0.008, 0.10, 0.235, 0.0)
+        # 选人阶段选人浮层贴左（约 0.008~0.213 屏宽），侧栏放到它右边；
+        # 对局中左侧没有选人浮层，直接贴左。
+        x_frac = 0.225 if self._in_champ else 0.008
+        self.anchor(x_frac, 0.10, 0.235, 0.0)
         self.fit_content(0.82, 180)
         self.reposition()
 

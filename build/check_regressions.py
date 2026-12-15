@@ -685,7 +685,7 @@ def check_gamepanel_and_playstyles() -> None:
     p = plan_overlays({"phase": "InProgress", "connected": True, "champion_id": 157}, ov)
     assert p.game and not p.champ
     p2 = plan_overlays({"phase": "ChampSelect", "connected": True}, ov)
-    assert p2.champ and not p2.game, "game side panel must not stack on champ select"
+    assert p2.champ and p2.game, "champ select shows side panel next to champ overlay"
     p3 = plan_overlays({"phase": "InProgress", "connected": False, "champion_id": 157}, ov)
     assert not p3.game
 

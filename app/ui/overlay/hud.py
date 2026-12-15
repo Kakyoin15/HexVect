@@ -299,8 +299,8 @@ class HudManager(QObject):
         if plan.game:
             try:
                 self.game.set_state(st, self._players_from_state(st))
-                if not self.game.isVisible():
-                    self.game.anchor_panel()
+                if not self.game.isVisible() or self.game._in_champ != bool(plan.champ):
+                    self.game.anchor_panel(in_champ=bool(plan.champ))
                 self._show(self.game)
             except Exception as exc:  # noqa: BLE001
                 self._overlay_error("gamepanel", exc)
