@@ -422,9 +422,12 @@ class HudManager(QObject):
             and now - self._champ_last_seen < 1.2
         )
         plan = plan_overlays(st, o, shop_ready=shop_ready, champ_grace=champ_grace)
+        # 选人阶段把“英雄选择”合并进局内综合侧栏，只保留一个外侧面板；
+        # 关闭局内左侧栏时退回原来的 ChampSelectOverlay。
+        combined = bool(plan.champ and plan.game and self.s.overlay.game_panel)
         active: List[tuple] = []
         try:
-            if plan.champ:
+            if plan.champ and not combined:
                 active.append(("champ", self.champ))
             if plan.game:
                 active.append(("game", self.game))
@@ -457,7 +460,11 @@ class HudManager(QObject):
         if self._hints is not None:
             self._hide(self._hints)
 
-        if plan.champ:
+        if plan.champ and combined:
+            # 合并模式：候选已渲染进综合侧栏，隐藏独立的选人浮层
+            if self._champ is not None:
+                self._hide(self._champ)
+        elif plan.champ:
             try:
                 rows = self._players_from_state(st)
                 if rows:
@@ -481,9 +488,15 @@ class HudManager(QObject):
 
         if plan.game:
             try:
-                self.game.set_state(st, self._players_from_state(st))
-                if not self.game.isVisible() or self.game._in_champ != bool(plan.champ):
-                    self.game.anchor_panel(in_champ=bool(plan.champ))
+                # 选人阶段偶发 phase 空包时，只要候选/备战席还在就仍按合并选人界面渲染，
+                # 避免面板突然从“英雄选择+套路”缩回“局内套路”。
+                in_champ_ui = bool(
+                    plan.champ or phase == "ChampSelect"
+                    or (phase in ("", "None") and (st.get("bench") or st.get("offer_ids")))
+                )
+                self.game.set_state(st, self._players_from_state(st), in_champ=in_champ_ui)
+                if not self.game.isVisible():
+                    self.game.anchor_panel(in_champ=False)
                 self._show(self.game)
             except Exception as exc:  # noqa: BLE001
                 self._overlay_error("gamepanel", exc)

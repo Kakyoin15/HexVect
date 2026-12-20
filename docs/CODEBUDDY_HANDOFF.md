@@ -1,13 +1,13 @@
 # Codebuddy 接手说明
 
-最后更新：2026-12-20 · 当前版本：**1.3.1**
+最后更新：2026-12-20 · 当前版本：**1.4.0**
 
 ## 0. 最重要的事
 
 - **项目根目录是 `E:\HaiDouAssistant`**，不是 WorkBuddy 的 space 目录
   （`C:\Users\86130\WorkBuddy\spaces\2026_12_01_14-29-25` 只是会话工作区，不是源码）。
-- 版本号在 `app/core/paths.py` 的 `VERSION`，当前为 `1.3.1`。
-- 项目已建立 git：基线提交 `6bf8e02`，回退标签 `v1.0.105`、`v1.1.0` … `v1.3.0`。改代码前先确认 `git status` 干净；出问题用 `git diff` / `git checkout v1.0.105` 回退。
+- 版本号在 `app/core/paths.py` 的 `VERSION`，当前为 `1.4.0`。
+- 项目已建立 git：基线提交 `6bf8e02`，回退标签 `v1.0.105`、`v1.1.0` … `v1.3.1`。改代码前先确认 `git status` 干净；出问题用 `git diff` / `git checkout v1.0.105` 回退。
 - **不要删除**：
   - `%APPDATA%\HexVect\`：用户设置、战绩、日志、截图。
   - `release/`、`dist/`：给用户的分发包。
@@ -85,6 +85,19 @@ python app/tools/build_dataset.py
   - 重识别 0.4s，balanced/quality 下 InGame 轮询约 100ms。
 - 用一张 2560×1440 的真实三选一截图测试，3 张名字全部识别正确。
 - 回归新增“描述行不能生成候选”断言。
+
+### 1.4.0（已完成）
+
+- 选人合并面板：
+  - `champselect.prepare_champ_select(ds, st, last_bench, last_bench_ts)` 抽出候选/备战席/推荐规则；`ChampSelectOverlay.set_state` 改为调用它（独立浮层仍保留作兜底/预览）。
+  - `GameSideOverlay` 新增 `select_box`（“英雄选择”标题 + 当前英雄行/档位徽章 + 候选卡）与 `champ_head`（局内简洁英雄头）；`set_state(..., in_champ=)` 切换显示；`_render_select` 用 `CandidateCard` 渲染候选，点击回调 `_choose_champ` 调 `pick_champion/bench_swap`。
+  - `HudManager.on_state`：`combined = plan.champ and plan.game and overlay.game_panel`；合并时 active 只加 `("game", self.game)`，隐藏/不再显示 `ChampSelectOverlay`；`game.set_state(..., in_champ=bool(plan.champ))`；离开选人（InProgress）后 select_box 隐藏、champ_head 显示；phase 偶发空包但 bench/offer 还在时保持 in_champ。
+  - 合并后只有一块面板占满外侧槽；实测 296×800：键位/技能、开黑、英雄选择、套路 4 条全部在同一面板，无裁切/无重复当前英雄；切英雄后同步更新。
+  - 窄栏 184×900 自动紧凑：技能 2 条、候选隐藏选取列、套路 3 条竖排标签，可读无截断。
+- 套路去掉装备行：`gamepanel._playstyle_row` 删除“X 件装备：…”标签（多套核心装几乎一样，重复占位）；`playstyles` 数据仍保留 itemLinks 供后续。
+- 回归 35 项通过；打包冒烟 v1.4.0。
+- 交付：`release/HexVect_Windows_v1.4.0.zip`（SHA256 `A9DEB0F1AAAE929FD3DF7479C2F10F6A999159FBEA8FBFCF8F071DCE98FAE003`）；目录版 `release/HexVect_Windows_1.4.0/HexVect/`，开发态 `dist/HexVect/`。
+- 回退点：git 标签 `v1.3.1`、`v1.3.0`、`v1.2.1` … `v1.0.105`；对应目录版和 zip 均保留。
 
 ### 1.3.1（已完成）
 
@@ -412,7 +425,7 @@ E:\HaiDouAssistant
 不解析封包、不改客户端文件、不做反作弊对抗。不要删除用户数据目录
 %APPDATA%\HexVect，也不要直接删除 dist/release/_stale_builds。
 
-当前版本 1.3.1，当前任务是：
+当前版本 1.4.0，当前任务是：
 【在这里写你要它做的事】
 
 工作流程：

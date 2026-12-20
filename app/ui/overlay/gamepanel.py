@@ -12,14 +12,15 @@ from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from ...core.config import Settings
-from ...core.theme import TIER_COLORS
+from ...core.theme import TIER_COLORS, wr_color
 from ...services.builds import recommend_spells
 from ...services.dataset import get_dataset
 from ...services.playstyles import build_playstyles, champion_augments
 from ...services.session import GameSession
 from ..icons import get_icons
-from ..widgets import AugIcon, Avatar, Chip, HLine, Label, T, TierBadge, clear_layout, fmt_pct
+from ..widgets import AugIcon, Avatar, Chip, HLine, Label, T, TierBadge, clear_layout, fmt_pct, toast
 from .base import OverlayWindow
+from .champselect import CandidateCard, _bench_tier_color, prepare_champ_select
 
 GOLD = "#E7B04A"
 TEAL = "#3FC6C0"
@@ -67,6 +68,8 @@ class GameSideOverlay(OverlayWindow):
         self._premade_groups: List[Any] = []
         self._team_key: tuple = ()
         self._in_champ = False
+        self._in_champ_select = False
+        self._select_key: tuple = ()
         self._refit_timer = QTimer(self)
         self._refit_timer.setSingleShot(True)
         self._refit_timer.setInterval(0)
@@ -101,8 +104,19 @@ class GameSideOverlay(OverlayWindow):
         lay.addWidget(self.team_row)
         lay.addWidget(HLine())
 
+        # 选人阶段把“英雄选择（当前英雄 + 候选/备战席）”合并进同一块面板；
+        # 对局中没有选人内容，改用下面简洁的当前英雄头。
+        self.select_box = QWidget()
+        self.select_lay = QVBoxLayout(self.select_box)
+        self.select_lay.setContentsMargins(0, 0, 0, 0)
+        self.select_lay.setSpacing(3)
+        self.select_box.hide()
+        lay.addWidget(self.select_box)
+
         # ---- 套路与数据
-        chead = QHBoxLayout()
+        self.champ_head = QWidget()
+        chead = QHBoxLayout(self.champ_head)
+        chead.setContentsMargins(0, 0, 0, 0)
         chead.setSpacing(6)
         self.c_avatar = Avatar(28, 8)
         chead.addWidget(self.c_avatar)
@@ -116,7 +130,7 @@ class GameSideOverlay(OverlayWindow):
         chead.addLayout(ccol, 1)
         self.c_tier = TierBadge("-", 20)
         chead.addWidget(self.c_tier, 0, Qt.AlignmentFlag.AlignVCenter)
-        lay.addLayout(chead)
+        lay.addWidget(self.champ_head)
 
         tabs = QHBoxLayout()
         tabs.setSpacing(5)
@@ -141,28 +155,43 @@ class GameSideOverlay(OverlayWindow):
 
     def _compact(self) -> bool:
         d = self._dock
-        return bool(d and (d[2] < 270 or d[3] < 620))
+        h_thr = 760 if getattr(self, "_in_champ_select", False) else 620
+        return bool(d and (d[2] < 270 or d[3] < h_thr))
 
     def on_dock_changed(self, old, new) -> None:  # noqa: ANN001
-        compact = bool(new and (new[2] < 270 or new[3] < 620))
+        h_thr = 760 if getattr(self, "_in_champ_select", False) else 620
+        compact = bool(new and (new[2] < 270 or new[3] < h_thr))
         if hasattr(self, "_root_lay"):
             self._root_lay.setContentsMargins(6 if compact else 10, 6 if compact else 8,
                                                6 if compact else 10, 8 if compact else 10)
             self._root_lay.setSpacing(3 if compact else 5)
-        # 宽度变了要按紧凑/普通模式重新生成文字
+        # 宽度/高度变了要按紧凑/普通模式重新生成文字
         self._champ_key = -1
         self._style_key = ()
         self._team_key = ()
+        self._select_key = ()
 
     # ---------------------------------------------------------------- state
-    def set_state(self, st: Dict[str, Any], players: Optional[List[Dict[str, Any]]] = None) -> None:
+    def set_state(self, st: Dict[str, Any], players: Optional[List[Dict[str, Any]]] = None,
+                  in_champ: bool = False) -> None:
         cid = int(st.get("champion_id") or 0)
         picked = tuple(int(x) for x in (st.get("picked") or []) if int(x or 0))
+        new_ic = bool(in_champ)
+        if new_ic != self._in_champ_select:
+            self._in_champ_select = new_ic
+            self.select_box.setVisible(new_ic)
+            self.champ_head.setVisible(not new_ic)
+            self._champ_key = -1
+            self._style_key = ()
+            self._select_key = ()
         if cid != self._champ_key:
             self._champ_key = cid
             self.champ = self.ds.champ(cid) if cid else None
             self._render_spells()
             self._render_champion()
+        if new_ic:
+            if self._render_select(st):
+                self._refit_timer.start(0)
         self._players = list(players or [])
         self._premade_groups = list(st.get("premade_groups") or [])
         tkey = (
@@ -186,6 +215,91 @@ class GameSideOverlay(OverlayWindow):
         self._champ_key = -1
         self._style_key = ()
         self._team_key = ()
+        self._select_key = ()
+
+    # ---------------------------------------------------------- 英雄选择（合并）
+    def _render_select(self, st: Dict[str, Any]) -> bool:
+        compact = self._compact()
+        key = (
+            int(st.get("champion_id") or 0),
+            bool(st.get("pick_locked")),
+            tuple(int(x or 0) for x in (st.get("bench") or [])),
+            tuple(int(x or 0) for x in (st.get("offer_ids") or [])),
+            compact,
+        )
+        if key == self._select_key:
+            return False
+        self._select_key = key
+        clear_layout(self.select_lay)
+        my, bench, recommend, is_bench = prepare_champ_select(self.ds, st)
+        self.select_lay.addWidget(Label("英雄选择", 9 if compact else 10, 700, T().text2))
+        recommend_id = int(recommend.get("id") or 0) if recommend else 0
+        if my:
+            recommended_now = recommend_id == int(my.get("id") or 0)
+            row = QWidget()
+            if recommended_now:
+                row.setObjectName("MergedRecommendedRow")
+                row.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+                row.setStyleSheet(
+                    "QWidget#MergedRecommendedRow { border: 1px solid #3FC6C0; border-radius: 8px;"
+                    " background: rgba(63,198,192,0.10); }"
+                )
+            rl = QHBoxLayout(row)
+            rl.setContentsMargins(4, 3, 4, 3)
+            rl.setSpacing(5 if compact else 7)
+            av = Avatar(30 if compact else 36, 8 if compact else 9)
+            av.set(self.icons.champion(my["id"], 80), my["name"], my.get("tier") or "")
+            av.set_ring(None)
+            rl.addWidget(av)
+            col = QVBoxLayout()
+            col.setSpacing(0)
+            name_row = QHBoxLayout()
+            name_row.setSpacing(4)
+            name_row.addWidget(Label(my["name"], 11 if compact else 12, 700,
+                                     TEAL if recommended_now else T().text))
+            tier_now = str(my.get("tier") or "").strip() or "-"
+            name_row.addWidget(TierBadge(tier_now, 14 if compact else 16, color=_bench_tier_color(tier_now)))
+            if recommended_now and not compact:
+                name_row.addWidget(Chip("首选", TEAL, "rgba(63,198,192,0.16)", size=7))
+            name_row.addStretch(1)
+            col.addLayout(name_row)
+            if compact:
+                sub = f"胜率 {fmt_pct(my.get('wr'), 2)}"
+            else:
+                sub = f"胜率 {fmt_pct(my.get('wr'), 2)} · 选取 {fmt_pct(my.get('pr'), 1)}"
+            col.addWidget(Label(sub, 8 if compact else 9, 500, wr_color(my.get("wr"))))
+            rl.addLayout(col, 1)
+            self.select_lay.addWidget(row)
+        else:
+            self.select_lay.addWidget(Label("还没选英雄，先看下面候选评级", 9, 400, T().text3))
+
+        by_id = {int(c.get("id") or 0): c for c in bench}
+        recommend_row = by_id.get(recommend_id)
+        bench.sort(key=lambda c: (0 if c is recommend_row else 1, c.get("wr") is None, -(c.get("wr") or 0)))
+        best = None if (my and recommend_row and int(my.get("id") or 0) == int(recommend_row.get("id") or 0)) else recommend_row
+        for c in bench[:6]:
+            card = CandidateCard(
+                c, self.icons, self._choose_champ, primary=(c is best),
+                mode="bench" if is_bench else "pick", compact=compact,
+            )
+            self.select_lay.addWidget(card)
+        return True
+
+    def _choose_champ(self, champ: Dict[str, Any], mode: str = "pick") -> None:
+        client = self.session.client
+        if not client:
+            toast("未连接客户端，无法操作")
+            return
+        cid = int(champ.get("id") or 0)
+        if not cid:
+            return
+        name = champ.get("name") or ""
+        if mode == "bench":
+            ok, _ = client.bench_swap(cid)
+            toast(f"已从备战席换入 {name}，再点锁定" if ok else "换人失败或冷却中，请稍后再试", 2000)
+        else:
+            ok, _ = client.pick_champion(cid)
+            toast(f"已请求锁定 {name}" if ok else "当前没有可提交的选择", 2000)
 
     def _render_team(self) -> None:
         clear_layout(self.team_lay)
@@ -385,18 +499,8 @@ class GameSideOverlay(OverlayWindow):
                 tags.addWidget(_tag(("★ " if a.get("key") else "") + str(a.get("name") or ""), bool(a.get("key"))))
             tags.addStretch(1)
             lay.addLayout(tags)
-        items = ps.get("items") or []
-        item_names = [str(i.get("name") or "") for i in items[:3] if i.get("name")]
-        if compact:
-            txt = f"{ps.get('item_count', len(items))} 件装备"
-        elif item_names:
-            extra = f" +{len(items) - 3}" if len(items) > 3 else ""
-            txt = f"{ps.get('item_count', len(items))} 件装备：{' / '.join(item_names)}{extra}"
-        else:
-            txt = f"{ps.get('item_count', 0)} 件装备"
-        meta = Label(txt, 8, 400, T().text3)
-        meta.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        lay.addWidget(meta)
+        # 多套流派的核心装几乎完全一样（如图里全是 收集者/狂妄/死亡之舞），
+        # 每行重复展示既占空间又没有区分度，按需求从套路卡片里去掉装备行。
         return w
 
     def _augment_row(self, a: Dict[str, Any], key: bool = False) -> QWidget:

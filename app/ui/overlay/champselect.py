@@ -100,6 +100,63 @@ class CandidateCard(QWidget):
         p.end()
 
 
+def prepare_champ_select(ds, st: Dict[str, Any], last_bench=None, last_bench_ts: float = 0.0):
+    """选人状态 -> (my, 排好序的候选, 推荐英雄, 是否已锁定备战席)。
+    合并面板（局内综合侧栏）和原 ChampSelectOverlay 共用同一套候选/推荐规则。
+    """
+    my = ds.champ(st.get("champion_id") or 0)
+    bench_ids = list(st.get("bench") or [])
+    client_bench = [c for c in (ds.champ(cid) for cid in bench_ids) if c]
+    offer_bench = [c for c in (ds.champ(cid) for cid in (st.get("offer_ids") or [])) if c]
+    if my:
+        bench = []
+        seen_ids = set()
+        for c in client_bench + offer_bench:
+            cid = int(c.get("id") or 0)
+            if cid and cid not in seen_ids:
+                seen_ids.add(cid)
+                bench.append(c)
+    else:
+        bench = []
+        seen_ids = set()
+        for c in offer_bench:
+            cid = int(c.get("id") or 0)
+            if cid and cid not in seen_ids:
+                seen_ids.add(cid)
+                bench.append(c)
+        target = 3 if 2 <= len(client_bench) <= 3 else len(offer_bench)
+        if 1 <= len(bench) < target and 2 <= len(client_bench) <= 3:
+            for c in client_bench:
+                if len(bench) >= target:
+                    break
+                cid = int(c.get("id") or 0)
+                if cid and cid not in seen_ids:
+                    seen_ids.add(cid)
+                    bench.append(c)
+        elif not bench:
+            bench = list(client_bench)[:5]
+    if not bench and my and last_bench:
+        if time.monotonic() - last_bench_ts < 1.2:
+            bench = list(last_bench)
+    is_bench = bool(bench) and bool(my) and bool(st.get("pick_locked"))
+    if my:
+        bench = [c for c in bench if int(c.get("id") or 0) != int(my.get("id") or 0)]
+    all_options = []
+    seen_ids = set()
+    for c in ([my] if my else []) + bench:
+        cid = int(c.get("id") or 0)
+        if cid and cid not in seen_ids:
+            seen_ids.add(cid)
+            all_options.append(c)
+    recommend = max(
+        all_options,
+        key=lambda c: ({"S": 5, "A": 4, "B": 3, "C": 2, "D": 1}.get(str(c.get("tier") or "-").upper()[:1], 0),
+                       c.get("wr") or 0),
+        default=None,
+    )
+    return my, bench, recommend, is_bench
+
+
 class ChampSelectOverlay(OverlayWindow):
     def __init__(self, settings: Settings, session: GameSession) -> None:
         super().__init__(settings, session, "champselect")
@@ -156,67 +213,8 @@ class ChampSelectOverlay(OverlayWindow):
                 )
         except Exception:  # noqa: BLE001
             pass
-        # 候选池 / 当前英雄一起按「强度档位优先、胜率其次」推荐；
-        # 选中后当前英雄也参与比较，所以推荐会跟着选中的英雄一起上移，而不是在剩余人里重选。
-        bench_ids = list(st.get("bench") or [])
-        client_bench = [c for c in (self.ds.champ(cid) for cid in bench_ids) if c]
-        offer_bench = [c for c in (self.ds.champ(cid) for cid in (st.get("offer_ids") or [])) if c]
-        # 大卡上的三个候选优先；bench 里可能包含备战席/重随池的英雄（例如没出现在卡面上的凯尔），
-        # 不能拿来当“本局可选英雄”推荐。
-        if my:
-            # 已选英雄后，备战席才是玩家真正能换的英雄；把当前卡面的候选也并进来去重
-            bench = []
-            seen_ids = set()
-            for c in client_bench + offer_bench:
-                cid = int(c.get("id") or 0)
-                if cid and cid not in seen_ids:
-                    seen_ids.add(cid)
-                    bench.append(c)
-        else:
-            # 未选英雄：卡面 OCR 优先；OCR 只读到 1 张时，用客户端候选补齐到
-            # 至少 2 张（ARAM 每轮至少 2 张卡）。客户端候选只接受 2~3 个，
-            # 超过 3 个通常是备战席/重随池，不拿来补，避免出现卡面没有的英雄。
-            bench = []
-            seen_ids = set()
-            for c in offer_bench:
-                cid = int(c.get("id") or 0)
-                if cid and cid not in seen_ids:
-                    seen_ids.add(cid)
-                    bench.append(c)
-            target = 3 if 2 <= len(client_bench) <= 3 else len(offer_bench)
-            if 1 <= len(bench) < target and 2 <= len(client_bench) <= 3:
-                for c in client_bench:
-                    if len(bench) >= target:
-                        break
-                    cid = int(c.get("id") or 0)
-                    if cid and cid not in seen_ids:
-                        seen_ids.add(cid)
-                        bench.append(c)
-            elif not bench:
-                # ARAM 备战席最多 5 个英雄；没有卡面 OCR 时把 5 个都列出来。
-                bench = list(client_bench)[:5]
-        if not bench and my and getattr(self, "_last_bench", None):
-            # 鼠标经过卡面/OCR 单帧空读：短暂沿用上一组候选，避免推荐框闪一下消失
-            if time.monotonic() - getattr(self, "_last_bench_ts", 0.0) < 1.2:
-                bench = list(self._last_bench)
-        # 只有“已锁定”之后候选行才是备战席换人；未锁定时点击候选卡是选英雄/锁定，
-        # 旧逻辑把选人前也当成 bench，点浮层卡会走 bench_swap 而失败。
-        is_bench = bool(bench) and bool(my) and bool(st.get("pick_locked"))
-        # 当前英雄不要重复出现在候选行里（客户端偶尔会把已选英雄也留在 bench）
-        if my:
-            bench = [c for c in bench if int(c.get("id") or 0) != int(my.get("id") or 0)]
-        all_options = []
-        seen_ids = set()
-        for c in ([my] if my else []) + bench:
-            cid = int(c.get("id") or 0)
-            if cid and cid not in seen_ids:
-                seen_ids.add(cid)
-                all_options.append(c)
-        recommend = max(
-            all_options,
-            key=lambda c: ({"S": 5, "A": 4, "B": 3, "C": 2, "D": 1}.get(str(c.get("tier") or "-").upper()[:1], 0),
-                           c.get("wr") or 0),
-            default=None,
+        my, bench, recommend, is_bench = prepare_champ_select(
+            self.ds, st, getattr(self, "_last_bench", None), getattr(self, "_last_bench_ts", 0.0)
         )
         self._recommend_id = int(recommend.get("id") or 0) if recommend else 0
         if bench:
