@@ -21,6 +21,8 @@ from ..widgets import AugIcon, Avatar, Chip, HLine, Label, T, TierBadge, clear_l
 from .base import OverlayWindow
 
 GOLD = "#E7B04A"
+TEAL = "#3FC6C0"
+TEAL_SOFT = "rgba(63,198,192,0.14)"
 
 
 def _tag(text: str, key: bool = False) -> QLabel:
@@ -75,16 +77,16 @@ class GameSideOverlay(OverlayWindow):
         head.addWidget(self.scope_chip)
         lay.addLayout(head)
 
-        self.key_lbl = Label("", 10, 700, GOLD)
+        self.key_lbl = Label("", 10, 700, TEAL)
         lay.addWidget(self.key_lbl)
         self.spell_box = QVBoxLayout()
         self.spell_box.setContentsMargins(0, 0, 0, 0)
         self.spell_box.setSpacing(3)
         lay.addLayout(self.spell_box)
         self.team_row = QWidget()
-        self.team_lay = QHBoxLayout(self.team_row)
-        self.team_lay.setContentsMargins(0, 1, 0, 1)
-        self.team_lay.setSpacing(4)
+        self.team_lay = QVBoxLayout(self.team_row)
+        self.team_lay.setContentsMargins(0, 2, 0, 2)
+        self.team_lay.setSpacing(2)
         self.team_row.hide()
         lay.addWidget(self.team_row)
         lay.addWidget(HLine())
@@ -108,7 +110,7 @@ class GameSideOverlay(OverlayWindow):
 
         tabs = QHBoxLayout()
         tabs.setSpacing(5)
-        self.tab_play = Chip("套路", T().accent, T().accent_soft, size=9)
+        self.tab_play = Chip("套路", TEAL, TEAL_SOFT, size=9)
         self.tab_aug = Chip("海克斯", T().text3, T().bg3, size=9)
         for c in (self.tab_play, self.tab_aug):
             c.setFixedHeight(22)
@@ -172,12 +174,21 @@ class GameSideOverlay(OverlayWindow):
         if not premade:
             self.team_row.hide()
             return
-        self.team_lay.addWidget(Label("开黑", 8, 700, GOLD))
-        for name in premade[:3]:
-            self.team_lay.addWidget(Chip(name, GOLD, "rgba(231,176,74,0.14)", size=8))
-        if len(premade) > 3:
-            self.team_lay.addWidget(Label(f"+{len(premade) - 3}", 8, 600, T().text3))
-        self.team_lay.addStretch(1)
+        # 玩家 ID 比较长，原来挤在一行 8px 胶囊里看不清；改成每行一个，
+        # 11px 名字 + 金色圆点，最多 4 行。
+        self.team_lay.addWidget(Label(f"开黑队友 · {len(premade)} 人", 9, 700, GOLD))
+        for name in premade[:4]:
+            row = QHBoxLayout()
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(5)
+            row.addWidget(Label("●", 9, 700, GOLD))
+            nm = Label(name, 11, 600, T().text)
+            nm.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            row.addWidget(nm, 1)
+            row.addWidget(Chip("开黑", GOLD, "rgba(231,176,74,0.14)", size=8))
+            self.team_lay.addLayout(row)
+        if len(premade) > 4:
+            self.team_lay.addWidget(Label(f"另有 {len(premade) - 4} 位开黑队友", 8, 400, T().text3))
         self.team_row.show()
 
     def _set_tab(self, tab: str) -> None:
@@ -189,11 +200,11 @@ class GameSideOverlay(OverlayWindow):
         self._refit_timer.start(0)
 
     def _render_tabs(self) -> None:
-        active, idle = T().accent, T().text3
+        active, idle = TEAL, T().text3
         self.tab_play.set_style(f"套路 {len(self._playstyles)}", active if self.tab == "play" else idle,
-                                T().accent_soft if self.tab == "play" else T().bg3)
+                                TEAL_SOFT if self.tab == "play" else T().bg3)
         self.tab_aug.set_style("海克斯", active if self.tab == "aug" else idle,
-                               T().accent_soft if self.tab == "aug" else T().bg3)
+                               TEAL_SOFT if self.tab == "aug" else T().bg3)
 
     def _render_spells(self) -> None:
         clear_layout(self.spell_box)
@@ -221,17 +232,18 @@ class GameSideOverlay(OverlayWindow):
         if first:
             w.setObjectName("SpellFirst")
             w.setStyleSheet(
-                "QWidget#SpellFirst { border: 1px solid rgba(231,176,74,0.55); border-radius: 7px;"
-                " background: rgba(231,176,74,0.09); }"
+                "QWidget#SpellFirst { border: 1px solid rgba(63,198,192,0.55); border-radius: 7px;"
+                " background: rgba(63,198,192,0.09); }"
             )
         lay = QVBoxLayout(w)
         lay.setContentsMargins(6, 3, 6, 3)
         lay.setSpacing(1)
         top = QHBoxLayout()
         top.setSpacing(4)
-        top.addWidget(Label(str(row.get("label") or ""), 10, 700, GOLD if first else T().text2))
+        top.addWidget(Label(str(row.get("label") or ""), 10, 700 if first else 500,
+                            TEAL if first else T().text3))
         if first:
-            top.addWidget(Chip("推荐", GOLD, "rgba(231,176,74,0.16)", size=7))
+            top.addWidget(Chip("推荐", TEAL, TEAL_SOFT, size=7))
         top.addStretch(1)
         lay.addLayout(top)
         if row.get("wr") is None:
@@ -242,8 +254,9 @@ class GameSideOverlay(OverlayWindow):
                 f"胜率 {fmt_pct(row.get('wr'), 1)}  ·  选取 {fmt_pct(row.get('pr'), 1)}"
                 f"  ·  收益 {float(row.get('ret') or 0) * 100:+.1f}%"
             )
-            color = T().text2
-        lb = Label(metrics, 8, 400, color)
+            # 首选亮色（白/浅青），其余灰字，避免所有推荐项看起来一样重。
+            color = T().text if first else T().text3
+        lb = Label(metrics, 8, 500 if first else 400, color)
         lb.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         lay.addWidget(lb)
         return w
@@ -305,7 +318,7 @@ class GameSideOverlay(OverlayWindow):
         if picked:
             head.addWidget(Chip("已选", GOLD, "rgba(231,176,74,0.16)", size=7))
         else:
-            head.addWidget(Chip("局内推荐", T().accent, T().accent_soft, size=7))
+            head.addWidget(Chip("局内推荐", TEAL, TEAL_SOFT, size=7))
         lay.addLayout(head)
         tags = QHBoxLayout()
         tags.setSpacing(4)
@@ -367,9 +380,14 @@ class GameSideOverlay(OverlayWindow):
         if lay is not None:
             lay.invalidate()
             lay.activate()
-        # 选人阶段选人浮层贴左（约 0.008~0.213 屏宽），侧栏放到它右边；
-        # 对局中左侧没有选人浮层，直接贴左。
-        x_frac = 0.225 if self._in_champ else 0.008
+        # 选人阶段选人浮层贴左（宽度=屏宽*0.205*缩放，x=0.008），侧栏放到它右边；
+        # 对局中左侧没有选人浮层，直接贴左。按缩放后的实际宽度算，避免高缩放重叠。
+        if self._in_champ:
+            sw = max(1, self.screen_rect()[2])
+            scale = self.s.overlay.scale / 100.0
+            x_frac = 0.008 + 0.205 * scale + 14.0 / sw
+        else:
+            x_frac = 0.008
         self.anchor(x_frac, 0.10, 0.235, 0.0)
         self.fit_content(0.82, 180)
         self.reposition()

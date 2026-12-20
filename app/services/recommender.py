@@ -127,6 +127,31 @@ class CandidateEval:
         return self.augment.get("name", "")
 
 
+# “推荐首选”的最低选取率：选取率 0.0%~0.1% 的候选样本极小（常见是冷门/
+# 错配，胜率也常低于 40%），即使评分被组合加成抬高也不能当首选。
+MIN_FIRST_PICK = 0.001
+
+
+def choose_first(evals: Sequence[CandidateEval]) -> Optional[CandidateEval]:
+    """按评分排序后，选出真正够格当“推荐首选”的第一名。
+
+    优先跳过：本局已选过（fresh=False）、选取率低于 0.1% 的极小样本。
+    - 全部候选都没有选取率数据（数据源只给胜率/样本）时，退而取胜率最高的一项；
+    - 有选取率数据但全部低于 0.1% 时，不硬推任何一项，返回 None。
+    """
+    ordered = sorted(evals, key=lambda e: -e.score)
+    fresh = [e for e in ordered if e.fresh]
+    for e in fresh:
+        # 选取率缺失也按“没有可信的选取数据”处理；不再让 0.0% / 未知选取
+        # 的候选凭组合加成拿“推荐首选”。
+        if e.pick_rate is None or e.pick_rate < MIN_FIRST_PICK:
+            continue
+        return e
+    if fresh and all(e.pick_rate is None for e in fresh):
+        return max(fresh, key=lambda e: ((e.stage_wr or 0.0), e.score))
+    return None
+
+
 class Recommender:
     def __init__(self, ds: Optional[Dataset] = None) -> None:
         self.ds = ds or get_dataset()
@@ -157,7 +182,9 @@ class Recommender:
             if row:
                 ev.stage_wr = row.get("wr")
                 ev.stage_n = int(row.get("n") or 0)
-                ev.pick_rate = row.get("pr")
+                # 分轮数据常常只有 wr/n，没有本英雄选取率；回退到该海克斯的全池
+                # 选取率，避免前端显示“选取 0.0%”还拿推荐首选。
+                ev.pick_rate = row.get("pr") if row.get("pr") is not None else a.get("pr")
                 ev.tier = row.get("tier") or a.get("tier") or "B"
                 ev.pool_rank = row.get("rank")
             else:
@@ -210,11 +237,12 @@ class Recommender:
 
         out.sort(key=lambda e: e.score, reverse=True)
         if out:
-            best = out[0]
-            best.flags.append("推荐首选")
+            best = choose_first(out)
+            if best is not None:
+                best.flags.append("推荐首选")
             pool_median = statistics.median(pool_scores) if pool_scores else 55.0
             # 建议重随：仅当三项都明显低于池子中位数时给最弱的一项，避免「满屏警告」
-            if best.score < pool_median * 0.94 and len(out) >= 2:
+            if best is not None and best.score < pool_median * 0.94 and len(out) >= 2:
                 worst = out[-1]
                 if worst.score < pool_median * 0.88:
                     worst.flags.append("建议重随")

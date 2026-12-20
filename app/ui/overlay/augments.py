@@ -82,7 +82,8 @@ class AugmentCard(QWidget):
         self.name.setText(ev.name)
         self.icon.set_augment(ev.augment, self._icons)
         wr = ev.stage_wr
-        parts = [f"胜率 {fmt_pct(wr, 2)}", f"选取 {fmt_pct(ev.pick_rate, 1)}"]
+        pick_txt = f"选取 {fmt_pct(ev.pick_rate, 1)}" if ev.pick_rate is not None else "选取 —"
+        parts = [f"胜率 {fmt_pct(wr, 2)}", pick_txt]
         self.metrics.setText("  ·  ".join(parts))
         if ev.combo:
             other = [i for i in (ev.combo.get("a") or []) if i != ev.augment["id"]]

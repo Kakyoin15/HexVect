@@ -18,11 +18,12 @@ from .base import OverlayWindow
 
 PREPADE_COLORS = ["#4C9EEB", "#E5B053", "#C084FC", "#3FBF8F"]
 GOLD = "#E7B04A"
+TEAL = "#3FC6C0"
 
 
 def _wr_font(wr) -> str:
-    """胜率字体：只有超过 55% 才用金色，其他一律普通文字色。"""
-    return GOLD if isinstance(wr, (int, float)) and wr >= 0.55 else T().text2
+    """胜率用主题胜率色（暖/青灰），不再一律用金色；强度色由档位徽章负责。"""
+    return wr_color(wr)
 
 
 def _bench_tier_color(tier) -> str:
@@ -56,11 +57,10 @@ class CandidateCard(QWidget):
         col.setSpacing(1)
         top = QHBoxLayout()
         top.setSpacing(5)
-        top.addWidget(Label(champ["name"], 11, 600,
-                            GOLD if (primary or _wr_font(champ.get("wr")) == GOLD) else T().text2))
+        top.addWidget(Label(champ["name"], 11, 600, TEAL if primary else T().text))
         top.addWidget(TierBadge(champ.get("tier") or "-", 15, color=_bench_tier_color(champ.get("tier"))))
         if primary:
-            top.addWidget(Chip("首选", "#E7B04A", "rgba(231,176,74,0.16)", size=7))
+            top.addWidget(Chip("首选", TEAL, "rgba(63,198,192,0.16)", size=7))
         top.addStretch(1)
         col.addLayout(top)
         sub = QHBoxLayout()
@@ -88,10 +88,10 @@ class CandidateCard(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         if self.primary:
-            gold = QColor("#E7B04A")
-            bg = QColor(gold)
+            teal = QColor(TEAL)
+            bg = QColor(teal)
             bg.setAlpha(22)
-            p.setPen(QPen(gold, 1.3))
+            p.setPen(QPen(teal, 1.3))
             p.setBrush(bg)
             p.drawRoundedRect(QRectF(0.5, 0.5, self.width() - 1, self.height() - 1), 9, 9)
 
@@ -110,8 +110,6 @@ class ChampSelectOverlay(OverlayWindow):
         head = QHBoxLayout()
         head.setSpacing(6)
         head.addWidget(Label("英雄选择", 11, 700, T().text))
-        self.phase = Chip("等待", T().text3, T().bg3, size=8)
-        head.addWidget(self.phase)
         head.addStretch(1)
         lay.addLayout(head)
         lay.addWidget(HLine())
@@ -127,33 +125,16 @@ class ChampSelectOverlay(OverlayWindow):
         self.list_lay.setContentsMargins(0, 0, 0, 0)
         self.list_lay.setSpacing(1)
         lay.addWidget(self.list_box)
-
-        lay.addWidget(HLine())
-        self.team_head = QWidget()
-        team_head = QHBoxLayout(self.team_head)
-        team_head.setContentsMargins(0, 0, 0, 0)
-        team_head.setSpacing(4)
-        team_head.addWidget(Label("队友", 9, 600, T().text3))
-        team_head.addStretch(1)
-        lay.addWidget(self.team_head)
-        self.team_box = QWidget()
-        self.team_lay = QVBoxLayout(self.team_box)
-        self.team_lay.setContentsMargins(0, 0, 0, 0)
-        self.team_lay.setSpacing(0)
-        lay.addWidget(self.team_box)
         lay.addStretch(1)
 
     # ---------------------------------------------------------- 数据
     def set_state(self, st: Dict[str, Any], players: Optional[List[Dict[str, Any]]] = None) -> None:
         my = self.ds.champ(st.get("champion_id") or 0)
-        self.phase.set_style("选人中", T().accent, "rgba(37,200,192,0.14)")
         render_key = (
             int(st.get("champion_id") or 0),
             bool(st.get("pick_locked")),
             tuple(sorted({int(x or 0) for x in (st.get("bench") or [])})),
             tuple(sorted({int(x or 0) for x in (st.get("offer_ids") or [])})),
-            tuple(tuple(sorted(int(x) for x in g)) for g in (st.get("premade_groups") or [])),
-            tuple((p.get("name"), p.get("wr"), p.get("premade")) for p in (players or [])),
         )
         if render_key == getattr(self, "_render_key", None):
             return
@@ -259,23 +240,22 @@ class ChampSelectOverlay(OverlayWindow):
             av = Avatar(40, 10)
             av.set(self.icons.champion(my["id"], 80), my["name"], my.get("tier") or "")
             recommended_now = bool(self._recommend_id) and int(my.get("id") or 0) == int(self._recommend_id)
-            # 金色只保留最外层推荐框，头像不套任何金色描边
+            # 选人主色用青色，金色只留给 S/A 档位、开黑与已选；不再整块金黄色
             av.set_ring(None)
             rl.addWidget(av)
             col = QVBoxLayout()
             col.setSpacing(1)
-            col.addWidget(Label(my["name"], 13, 700,
-                                 GOLD if (recommended_now or _wr_font(my.get("wr")) == GOLD) else T().text2))
+            col.addWidget(Label(my["name"], 13, 700, TEAL if recommended_now else T().text))
             col.addWidget(Label(f"胜率 {fmt_pct(my.get('wr'), 2)} · 选取 {fmt_pct(my.get('pr'), 1)}", 9, 500, _wr_font(my.get("wr"))))
             rl.addLayout(col, 1)
             rl.addWidget(TierBadge(my.get("tier") or "-", 22, color=_bench_tier_color(my.get("tier"))))
             if recommended_now:
-                rl.addWidget(Chip("首选推荐", "#E7B04A", "rgba(231,176,74,0.16)", size=8))
+                rl.addWidget(Chip("首选推荐", TEAL, "rgba(63,198,192,0.16)", size=8))
                 row.setObjectName("RecommendedRow")
                 row.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
                 row.setStyleSheet(
-                    "QWidget#RecommendedRow { border: 1px solid #E7B04A; border-radius: 8px;"
-                    " background: rgba(231,176,74,0.10); }"
+                    "QWidget#RecommendedRow { border: 1px solid #3FC6C0; border-radius: 8px;"
+                    " background: rgba(63,198,192,0.10); }"
                 )
             self.my_lay.addWidget(row)
             hint = QHBoxLayout()
@@ -307,63 +287,8 @@ class ChampSelectOverlay(OverlayWindow):
             card = CandidateCard(c, self.icons, self._choose, primary=(c is best), mode="bench" if is_bench else "pick")
             self.list_lay.addWidget(card)
 
-        clear_layout(self.team_lay)
-        rows = players or []
-        # 队友名还没加载时不要塞一排“队友1/等待客户端”占位，整块先隐藏；
-        # 名字/数据到了再显示，避免选人浮层看起来像半截残页。
-        rows = [
-            p for p in rows
-            if p.get("name") and not str(p.get("name")).startswith("队友数据加载中")
-        ]
-        has_team = bool(rows)
-        self.team_head.setVisible(has_team)
-        self.team_box.setVisible(has_team)
-        if has_team:
-            groups = [
-                {int(x) for x in g}
-                for g in (st.get("premade_groups") or [])
-                if g
-            ]
-            used: set = set()
-
-            def add_row(p: Dict[str, Any]) -> None:
-                sid = int(p.get("summoner_id") or 0)
-                if sid and sid in used:
-                    return
-                if sid:
-                    used.add(sid)
-                self.team_lay.addWidget(self._team_row(p))
-
-            for p in rows[:4]:
-                sid = int(p.get("summoner_id") or 0)
-                grp = next((g for g in groups if sid and sid in g and len(g) >= 2), None)
-                if grp and not (grp & used):
-                    # 近期战绩共同出现 >=2 局的队友：明显金框 + “开黑”标题
-                    box = QWidget()
-                    box.setObjectName("PremadeGroup")
-                    box.setStyleSheet(
-                        "QWidget#PremadeGroup { border: 1px solid #E7B04A; border-radius: 8px;"
-                        " background: rgba(231,176,74,0.08); }"
-                    )
-                    bl = QVBoxLayout(box)
-                    bl.setContentsMargins(4, 3, 4, 3)
-                    bl.setSpacing(0)
-                    head = QHBoxLayout()
-                    head.setContentsMargins(2, 0, 2, 2)
-                    head.setSpacing(4)
-                    head.addWidget(Label("开黑", 9, 700, "#E7B04A"))
-                    head.addWidget(Label(f"{len(grp)} 人", 8, 400, T().text3))
-                    head.addStretch(1)
-                    bl.addLayout(head)
-                    for q in rows[:4]:
-                        qsid = int(q.get("summoner_id") or 0)
-                        if qsid in grp and qsid not in used:
-                            used.add(qsid)
-                            bl.addWidget(self._team_row(q))
-                    self.team_lay.addWidget(box)
-                elif sid not in used:
-                    add_row(p)
-
+        # 选人浮层只保留当前英雄 + 候选/备战席；队友列表已移到局内综合侧栏的
+        # 开黑标签里，不再在这里重复占一大块。
         self._refit()
 
     def show_overlay(self) -> None:
@@ -417,7 +342,7 @@ class ChampSelectOverlay(OverlayWindow):
         self._apply_width()
         # 先允许重算，再把各分区的最小高度锁到内容高度。
         # 否则窗口一旦被某个瞬时高度压小，顶部“当前英雄推荐”会被压成一条金线。
-        for box in (self.my_box, self.list_box, self.team_box):
+        for box in (self.my_box, self.list_box):
             box.setMinimumHeight(0)
             if box.layout() is not None:
                 box.layout().invalidate()
@@ -425,7 +350,7 @@ class ChampSelectOverlay(OverlayWindow):
         if self.layout() is not None:
             self.layout().invalidate()
             self.layout().activate()
-        for box in (self.my_box, self.list_box, self.team_box):
+        for box in (self.my_box, self.list_box):
             box.setMinimumHeight(box.sizeHint().height())
         # 子布局各自 activate 之后主窗口的 sizeHint 才会包含新增候选行；
         # 否则会出现图片里“三行候选挤在一起、最后一行被裁掉”的折叠高度。
@@ -446,8 +371,7 @@ class ChampSelectOverlay(OverlayWindow):
                     f"[champ-fit] {self.width()}x{self.height()} "
                     f"layout={self.layout().sizeHint().height()} "
                     f"my_box={self.my_box.sizeHint().height()} "
-                    f"list={self.list_box.sizeHint().height()} "
-                    f"team={self.team_box.sizeHint().height()}\n"
+                    f"list={self.list_box.sizeHint().height()}\n"
                 )
         except Exception:  # noqa: BLE001
             pass

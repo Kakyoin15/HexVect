@@ -320,7 +320,8 @@ class HudManager(QObject):
                 # 卡片位置必须和屏幕上的三张一一对应：按候选识别顺序排，不按分数重排
                 by_id = {e.augment["id"]: e for e in evals}
                 ordered = [by_id[c] for c in candidates if c in by_id] or evals
-                rank = {e.augment["id"]: i + 1 for i, e in enumerate(sorted(evals, key=lambda x: -x.score))}
+                ranked = sorted(evals, key=lambda x: (0 if "推荐首选" in x.flags else 1, -x.score))
+                rank = {e.augment["id"]: i + 1 for i, e in enumerate(ranked)}
                 self.aug.set_state(st, ordered, champ, rank)
                 self.aug.anchor_to_region()
                 self._show(self.aug)
@@ -575,7 +576,9 @@ class HudManager(QObject):
             state = PickState(champion_id=st["champion_id"], stage=st["stage"], picked=st["picked"], candidates=st["candidates"])
             evals = self.rec.evaluate(state)
             self._last_evals = evals
-            self.aug.set_state(st, evals, champ)
+            ranked = sorted(evals, key=lambda x: (0 if "推荐首选" in x.flags else 1, -x.score))
+            rank = {e.augment["id"]: i + 1 for i, e in enumerate(ranked)}
+            self.aug.set_state(st, evals, champ, rank)
             self.aug.anchor_to_region()
             self._show(self.aug)
         elif key == "shop":

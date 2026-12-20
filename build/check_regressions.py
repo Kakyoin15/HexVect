@@ -670,6 +670,48 @@ def check_short_augment_ocr() -> None:
     assert by_name["豪猪"] in read("豪诸", 30, 0.4)
 
 
+def check_first_recommend_pick_rate() -> None:
+    """推荐首选不能给选取率 0.0%/未知的候选（冰寒 0.0% 还当首选的问题）。"""
+    from app.services.dataset import get_dataset
+    from app.services.recommender import (
+        MIN_FIRST_PICK, CandidateEval, PickState, Recommender, choose_first,
+    )
+
+    low = CandidateEval({"id": 1, "name": "冰寒"}, score=90, pick_rate=0.0, stage_wr=0.387, tier="D")
+    good = CandidateEval({"id": 2, "name": "可靠武器"}, score=60, pick_rate=0.005, stage_wr=0.4488, tier="B")
+    assert choose_first([low, good]) is good
+    unknown = CandidateEval({"id": 3, "name": "未知"}, score=95, pick_rate=None, stage_wr=0.50)
+    assert choose_first([unknown, good]) is good
+    # 全部低于 0.1%：宁可不标“推荐首选”，也不硬推 0.0% 候选
+    weak = CandidateEval({"id": 4, "name": "A"}, score=90, pick_rate=0.0002, stage_wr=0.40)
+    better = CandidateEval({"id": 5, "name": "B"}, score=50, pick_rate=0.0001, stage_wr=0.45)
+    assert choose_first([weak, better]) is None
+    # 三项都没有选取率数据时才按胜率兜底
+    unk1 = CandidateEval({"id": 6, "name": "A"}, score=90, pick_rate=None, stage_wr=0.41)
+    unk2 = CandidateEval({"id": 7, "name": "B"}, score=50, pick_rate=None, stage_wr=0.46)
+    assert choose_first([unk1, unk2]) is unk2
+
+    ds = get_dataset()
+    rec = Recommender(ds)
+    ids = []
+    for name in ("冰寒", "可靠武器", "没法力，没问题"):
+        a = next((x for x in ds.augments if x["name"] == name), None)
+        assert a is not None, name
+        ids.append(a["id"])
+    for c in ds.champions:
+        evals = rec.evaluate(PickState(champion_id=c["id"], stage=1, candidates=ids, picked=[]))
+        first = [e for e in evals if "推荐首选" in e.flags]
+        if first:
+            f = first[0]
+            if f.pick_rate is not None:
+                assert f.pick_rate >= MIN_FIRST_PICK, (c["name"], f.name, f.pick_rate)
+            else:
+                # 三项都没有选取率数据时按胜率兜底，不能按评分把 38% 的冰寒推上去
+                assert all(e.pick_rate is None for e in evals), (c["name"], f.name)
+                best_wr = max(evals, key=lambda e: e.stage_wr or 0)
+                assert abs((f.stage_wr or 0) - (best_wr.stage_wr or 0)) < 1e-9, (c["name"], f.name)
+
+
 def check_gamepanel_and_playstyles() -> None:
     """局内侧栏：只在局内显示；套路的关键海克斯/装备/召唤师技能字段完整。"""
     import types
@@ -978,6 +1020,7 @@ def main() -> int:
     check_counter_items()
     check_premade_inference()
     check_short_augment_ocr()
+    check_first_recommend_pick_rate()
     check_gamepanel_and_playstyles()
     check_bench_tier_colors()
     check_augment_slots_ok()
