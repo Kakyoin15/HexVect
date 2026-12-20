@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional
 
 from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from ...core.config import Settings
@@ -27,17 +28,25 @@ TEAL_SOFT = "rgba(63,198,192,0.14)"
 
 def _tag(text: str, key: bool = False) -> QLabel:
     lb = Label(text, 8, 700 if key else 400, GOLD if key else T().text3)
-    lb.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+    lb.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
     if key:
         lb.setStyleSheet(
             f"color: {GOLD}; border: 1px solid rgba(231,176,74,0.62);"
             " border-radius: 6px; padding: 2px 5px; background: rgba(231,176,74,0.12);"
+            " font-size: 8px; font-weight: 700;"
         )
     else:
         lb.setStyleSheet(
             f"color: {T().text3}; border: 1px solid {T().line};"
             f" border-radius: 6px; padding: 2px 5px; background: {T().bg3};"
+            " font-size: 8px; font-weight: 400;"
         )
+    # QLabel 加 stylesheet 后 sizeHint 不会立刻把 padding/border 算进去，
+    # 布局会按旧的窄宽度摆位置；两个标签按旧尺寸相邻、显示时又各自变宽，
+    # 结果就是一个被拉出大空格、另一个叠在一起。这里按字宽锁死尺寸。
+    fm = QFontMetrics(T().font(8, 700 if key else 400))
+    w = max(24, fm.horizontalAdvance(text) + 18)
+    lb.setFixedSize(w, 22)
     return lb
 
 
@@ -132,10 +141,10 @@ class GameSideOverlay(OverlayWindow):
 
     def _compact(self) -> bool:
         d = self._dock
-        return bool(d and d[2] < 270)
+        return bool(d and (d[2] < 270 or d[3] < 620))
 
     def on_dock_changed(self, old, new) -> None:  # noqa: ANN001
-        compact = bool(new and new[2] < 270)
+        compact = bool(new and (new[2] < 270 or new[3] < 620))
         if hasattr(self, "_root_lay"):
             self._root_lay.setContentsMargins(6 if compact else 10, 6 if compact else 8,
                                                6 if compact else 10, 8 if compact else 10)

@@ -248,16 +248,23 @@ class ChampSelectOverlay(OverlayWindow):
             rl.addWidget(av)
             col = QVBoxLayout()
             col.setSpacing(0 if compact else 1)
-            col.addWidget(Label(my["name"], 12 if compact else 13, 700, TEAL if recommended_now else T().text))
+            # 档位徽章紧跟在当前英雄名字后面，避免被挤到面板最右边后看不清/被裁掉。
+            name_row = QHBoxLayout()
+            name_row.setSpacing(4)
+            name_row.addWidget(Label(my["name"], 12 if compact else 13, 700, TEAL if recommended_now else T().text))
+            tier_now = str(my.get("tier") or "").strip() or "-"
+            name_row.addWidget(TierBadge(tier_now, 15 if compact else 17, color=_bench_tier_color(tier_now)))
+            if recommended_now:
+                name_row.addWidget(Chip("首选", TEAL, "rgba(63,198,192,0.16)", size=7))
+            name_row.addStretch(1)
+            col.addLayout(name_row)
             if compact:
                 sub_my = f"胜率 {fmt_pct(my.get('wr'), 2)}"
             else:
                 sub_my = f"胜率 {fmt_pct(my.get('wr'), 2)} · 选取 {fmt_pct(my.get('pr'), 1)}"
             col.addWidget(Label(sub_my, 8 if compact else 9, 500, _wr_font(my.get("wr"))))
             rl.addLayout(col, 1)
-            rl.addWidget(TierBadge(my.get("tier") or "-", 20 if compact else 22, color=_bench_tier_color(my.get("tier"))))
-            if recommended_now and not compact:
-                rl.addWidget(Chip("首选推荐", TEAL, "rgba(63,198,192,0.16)", size=8))
+            if recommended_now:
                 row.setObjectName("RecommendedRow")
                 row.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
                 row.setStyleSheet(
@@ -322,7 +329,7 @@ class ChampSelectOverlay(OverlayWindow):
 
     def _compact(self) -> bool:
         d = self._dock
-        return bool(d and d[2] < 270)
+        return bool(d and (d[2] < 270 or d[3] < 410))
 
     def on_dock_changed(self, old, new) -> None:  # noqa: ANN001
         self._render_key = None
@@ -351,12 +358,8 @@ class ChampSelectOverlay(OverlayWindow):
                            _wr_font(wr) if wr is not None else T().text3, numeric=True))
         return row
 
-    def _refit(self) -> None:
-        """候选/队友异步到达后重新撑开，避免停在“折叠”高度。"""
-        # 先锁宽度再量高度：半屏宽度下中文可能换行，顺序反了会算矮。
-        self._apply_width()
-        # 先允许重算，再把各分区的最小高度锁到内容高度。
-        # 否则窗口一旦被某个瞬时高度压小，顶部“当前英雄推荐”会被压成一条金线。
+    def _measure_boxes(self) -> None:
+        """先解开 min 高度再按当前布局量，避免切换英雄后沿用旧高度压住新行。"""
         for box in (self.my_box, self.list_box):
             box.setMinimumHeight(0)
             if box.layout() is not None:
@@ -367,17 +370,22 @@ class ChampSelectOverlay(OverlayWindow):
             self.layout().activate()
         for box in (self.my_box, self.list_box):
             box.setMinimumHeight(box.sizeHint().height())
-        # 子布局各自 activate 之后主窗口的 sizeHint 才会包含新增候选行；
-        # 否则会出现图片里“三行候选挤在一起、最后一行被裁掉”的折叠高度。
         if self.layout() is not None:
             self.layout().invalidate()
             self.layout().activate()
-        self.adjustSize()
+
+    def _refit(self) -> None:
+        """候选/当前英雄切换后重新撑开，避免停在“折叠/旧高度”导致行重叠。"""
+        self._apply_width()
+        self._measure_boxes()
+        if self._dock is None:
+            self.adjustSize()
         self.fit_content(0.78, 140)
         self.reposition()
+        self.update()
         if not getattr(self, "_refit_pending", False):
             self._refit_pending = True
-            QTimer.singleShot(40, self._settle_refit)
+            QTimer.singleShot(60, self._settle_refit)
         try:
             from ...core import paths
 
@@ -393,8 +401,14 @@ class ChampSelectOverlay(OverlayWindow):
 
     def _settle_refit(self) -> None:
         self._refit_pending = False
+        self._measure_boxes()
+        if self._dock is None:
+            self.adjustSize()
         self.fit_content(0.78, 140)
         self.reposition()
+        # 透明顶层窗口在切换英雄/高度变化后容易残留旧像素（旧卡片像叠在新卡片上），
+        # 这里整窗重绘一次清掉残影。
+        self.repaint()
 
     def anchor_left(self) -> None:
         h = 0.38 if not self.s.overlay.compact else 0.34

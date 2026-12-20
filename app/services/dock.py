@@ -21,7 +21,7 @@ EDGE_TAB_H = 110
 
 # 同侧排序：局内/选人信息优先，其次海克斯/商店，赛后最后
 _ORDER = {"game": 0, "champ": 1, "aug": 2, "shop": 3, "post": 4}
-_WEIGHT = {"game": 3.0, "champ": 2.2, "aug": 2.0, "shop": 3.0, "post": 1.0}
+_WEIGHT = {"game": 3.0, "champ": 2.6, "aug": 2.2, "shop": 3.0, "post": 1.0}
 _RIGHT_PREF = {"shop", "aug"}
 
 

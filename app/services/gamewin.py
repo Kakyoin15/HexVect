@@ -208,9 +208,7 @@ def monitor_rect_for(hwnd: int) -> Optional[WinRect]:
         return None
 
 
-def game_window_metrics() -> Optional[dict]:
-    """{hwnd, game:{left,top,width,height}, monitor:(left,top,w,h), windowed}；无游戏窗返回 None。"""
-    hit = find_game_window()
+def _metrics_for(hit: Optional[Tuple[int, "WinRect"]]) -> Optional[dict]:
     if not hit:
         return None
     hwnd, rect = hit
@@ -222,6 +220,16 @@ def game_window_metrics() -> Optional[dict]:
         "game": {"left": rect.left, "top": rect.top, "width": rect.width, "height": rect.height},
         "monitor": (mon.left, mon.top, mon.width, mon.height),
     }
+
+
+def game_window_metrics() -> Optional[dict]:
+    """对局游戏窗口 {hwnd, game:{left,top,width,height}, monitor:(left,top,w,h)}；无游戏窗返回 None。"""
+    return _metrics_for(find_game_window())
+
+
+def client_window_metrics() -> Optional[dict]:
+    """选人/客户端窗口（LeagueClientUxRender）；选人阶段游戏窗还不存在，必须用它算外侧留白。"""
+    return _metrics_for(find_client_window() or find_champ_select_window())
 
 
 def is_exclusive_fullscreen(rect: WinRect) -> bool:

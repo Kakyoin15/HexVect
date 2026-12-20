@@ -1,13 +1,13 @@
 # Codebuddy 接手说明
 
-最后更新：2026-12-20 · 当前版本：**1.3.0**
+最后更新：2026-12-20 · 当前版本：**1.3.1**
 
 ## 0. 最重要的事
 
 - **项目根目录是 `E:\HaiDouAssistant`**，不是 WorkBuddy 的 space 目录
   （`C:\Users\86130\WorkBuddy\spaces\2026_12_01_14-29-25` 只是会话工作区，不是源码）。
-- 版本号在 `app/core/paths.py` 的 `VERSION`，当前为 `1.3.0`。
-- 项目已建立 git：基线提交 `6bf8e02`，回退标签 `v1.0.105`、`v1.1.0` … `v1.2.1`。改代码前先确认 `git status` 干净；出问题用 `git diff` / `git checkout v1.0.105` 回退。
+- 版本号在 `app/core/paths.py` 的 `VERSION`，当前为 `1.3.1`。
+- 项目已建立 git：基线提交 `6bf8e02`，回退标签 `v1.0.105`、`v1.1.0` … `v1.3.0`。改代码前先确认 `git status` 干净；出问题用 `git diff` / `git checkout v1.0.105` 回退。
 - **不要删除**：
   - `%APPDATA%\HexVect\`：用户设置、战绩、日志、截图。
   - `release/`、`dist/`：给用户的分发包。
@@ -85,6 +85,26 @@ python app/tools/build_dataset.py
   - 重识别 0.4s，balanced/quality 下 InGame 轮询约 100ms。
 - 用一张 2560×1440 的真实三选一截图测试，3 张名字全部识别正确。
 - 回归新增“描述行不能生成候选”断言。
+
+### 1.3.1（已完成）
+
+- 外侧停靠目标修正（根因：选人阶段 `game_window_metrics()` 只找对局窗，客户端阶段返回 None → 回退游戏内定位）：
+  - `gamewin` 拆出 `_metrics_for/game_window_metrics/client_window_metrics`；
+  - `HudManager._apply_docking`：active 含 `champ` 或 phase=ChampSelect 时用 `client_window_metrics()`（LeagueClientUxRender，失败再退回游戏窗）；其余优先游戏窗、失败退回客户端；
+  - 客户端窗口化且有 ≥160px 外侧留白 → 候选/侧栏停桌面外侧；客户端最大化/全屏/留白不足 → edge 折叠，不再画进客户端画面。
+- 英雄选择第一行档位：
+  - 当前英雄名称行内加 `TierBadge`（color=_bench_tier_color，S 黄/A 金/B-C-D 灰）+ “首选”胶囊；
+  - 移除最右侧原 TierBadge，避免窄面板被裁切。
+- 切换英雄重叠/残影/不展开：
+  - `ChampSelectOverlay` 新增 `_measure_boxes()`，`_refit()` 与 60ms `_settle_refit()` 都重新测量 my_box/list_box 并 adjust/fit；
+  - `_settle_refit` 末尾整窗 `repaint()` 清除半透明窗口旧像素；
+  - `_compact()` 同时判断停靠高度（champ <410、game <620），同侧上下分时自动紧凑，5 候选/多套路不再压住。
+- 套路标签大空格：
+  - `gamepanel._tag` 原 QLabel+stylesheet 的 sizeHint 未含 padding，布局按旧宽度摆位；改按 `QFontMetrics(8px)` 计算固定宽高（+18px，22px高），并在 stylesheet 显式 `font-size: 8px`；
+  - 实测标签 x=7/85、73/…、7/118 紧邻不重叠，无大空格，文字不截断。
+- 回归 35 项通过；模拟 HUD 选人（client 300,100,1300,800）实测 champ (2,100,296,800) + game (1602,100,316,800)，切英雄后无残影/重叠。
+- 交付：`release/HexVect_Windows_v1.3.1.zip`（SHA256 `EF7C4728FEFE9C9DCD51DAFAF827AEFA74BE7DD50BD5CEACC267295AC03B2D12`）；目录版 `release/HexVect_Windows_1.3.1/HexVect/`，开发态 `dist/HexVect/`。
+- 回退点：git 标签 `v1.3.0`、`v1.2.1`、`v1.2.0` … `v1.0.105`；对应目录版和 zip 均保留。
 
 ### 1.3.0（已完成）
 
@@ -392,7 +412,7 @@ E:\HaiDouAssistant
 不解析封包、不改客户端文件、不做反作弊对抗。不要删除用户数据目录
 %APPDATA%\HexVect，也不要直接删除 dist/release/_stale_builds。
 
-当前版本 1.3.0，当前任务是：
+当前版本 1.3.1，当前任务是：
 【在这里写你要它做的事】
 
 工作流程：

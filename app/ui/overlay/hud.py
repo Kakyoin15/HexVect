@@ -270,7 +270,13 @@ class HudManager(QObject):
         mon = None
         rects: Dict[str, tuple] = {}
         if self.s.overlay.dock_outside and active:
-            metrics = gamewin.game_window_metrics()
+            phase = str((self._last_st or {}).get("phase") or "")
+            # 选人阶段游戏窗口还不存在，必须用客户端窗口 (LeagueClientUxRender)
+            # 来算外侧留白；局内/结算优先用游戏窗口，找不到再退回客户端。
+            if "champ" in names or phase == "ChampSelect":
+                metrics = gamewin.client_window_metrics() or gamewin.game_window_metrics()
+            else:
+                metrics = gamewin.game_window_metrics() or gamewin.client_window_metrics()
             if metrics:
                 res = dock.window_dock(names, metrics["game"], metrics["monitor"])
                 if res["mode"] == "dock":
