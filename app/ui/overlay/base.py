@@ -23,6 +23,7 @@ class OverlayWindow(QWidget):
         self.name = name
         self._click_through = True
         self._anchor_rect: Optional[Tuple[int, int, int, int]] = None
+        self._dock: Optional[Tuple[int, int, int, int]] = None
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint
@@ -62,7 +63,46 @@ class OverlayWindow(QWidget):
         g = scr.geometry()
         return (g.x(), g.y(), g.width(), g.height())
 
+    # ---------------------------------------------------------- 外侧停靠
+    def set_dock(self, rect: Optional[Tuple[int, int, int, int]]) -> None:
+        """由 HudManager 指定游戏窗口外侧的停靠矩形；None 表示恢复游戏内定位。"""
+        new = None if rect is None else (int(rect[0]), int(rect[1]), int(rect[2]), int(rect[3]))
+        if new == self._dock:
+            return
+        old = self._dock
+        self._dock = new
+        try:
+            self.on_dock_changed(old, new)
+        except Exception:  # noqa: BLE001
+            pass
+        self._apply_dock_geometry()
+
+    def clear_dock(self) -> None:
+        if self._dock is not None:
+            self.set_dock(None)
+
+    def on_dock_changed(self, old, new) -> None:  # noqa: ANN001
+        """子类可覆盖：停靠宽度/是否有停靠变化时清缓存、切换紧凑布局。"""
+
+    def _apply_dock_geometry(self) -> None:
+        if self._dock is None:
+            return
+        x, y, w, h = self._dock
+        w, h = max(1, w), max(1, h)
+        # 子类有时会用 setFixedWidth/Height 锁尺寸；停靠时以停靠槽为准。
+        if self.minimumWidth() != 0 or self.maximumWidth() < 16777215:
+            self.setMinimumWidth(0)
+            self.setMaximumWidth(16777215)
+        if self.minimumHeight() != 0 or self.maximumHeight() < 16777215:
+            self.setMinimumHeight(0)
+            self.setMaximumHeight(16777215)
+        if self.geometry().getRect() != (x, y, w, h):
+            self.setGeometry(x, y, w, h)
+
     def anchor(self, x_frac: float, y_frac: float, w_frac: float, h_frac: float, dpi_scale: bool = True) -> None:
+        if self._dock is not None:
+            self._apply_dock_geometry()
+            return
         sx, sy, sw, sh = self.screen_rect()
         scale = self.s.overlay.scale / 100.0
         w = int(sw * w_frac)
@@ -95,6 +135,8 @@ class OverlayWindow(QWidget):
         后续内容到了再读，永远还是 66，表现就是浮层被拍成一条线、什么都看不到。
         这里先解除自身的 min/max 高度，再问 layout 要 sizeHint。
         """
+        if self._dock is not None:
+            return int(self._dock[3])
         self.setMinimumHeight(0)
         self.setMaximumHeight(16777215)
         lay = self.layout()
@@ -105,6 +147,9 @@ class OverlayWindow(QWidget):
         return max(0, int(self.sizeHint().height()))
 
     def fit_content(self, max_frac: float = 0.82, min_h: int = 56) -> None:
+        if self._dock is not None:
+            self._apply_dock_geometry()
+            return
         lay = self.layout()
         if lay is not None:
             lay.invalidate()
@@ -118,6 +163,9 @@ class OverlayWindow(QWidget):
         self.setFixedHeight(h)
 
     def reposition(self) -> None:
+        if self._dock is not None:
+            self._apply_dock_geometry()
+            return
         if self._anchor_rect:
             x, y, w, h = self._anchor_rect
             scale = self.s.overlay.scale / 100.0
@@ -150,6 +198,10 @@ class OverlayWindow(QWidget):
 
     def show_overlay(self) -> None:
         self.show()
+        if self._dock is not None:
+            # 首次 show() 时 Qt 可能按布局 sizeHint 重新调整顶层窗口；
+            # 停靠模式下必须把它拉回游戏外侧的槽位。
+            self._apply_dock_geometry()
         self.raise_()
         self._apply_win32(self._click_through)
         if self.s.perf().get("animations", True) and getattr(self, "animate_show", True):

@@ -64,6 +64,7 @@ class GameSideOverlay(OverlayWindow):
         self._refit_timer.timeout.connect(self.anchor_panel)
 
         lay = QVBoxLayout(self)
+        self._root_lay = lay
         lay.setContentsMargins(10, 8, 10, 10)
         lay.setSpacing(5)
 
@@ -126,6 +127,23 @@ class GameSideOverlay(OverlayWindow):
         self.style_box.setContentsMargins(0, 0, 0, 0)
         self.style_box.setSpacing(4)
         lay.addLayout(self.style_box)
+        # 停靠槽高度=游戏窗口高度；内容不够高时不要把文字均匀拉散，贴顶排。
+        lay.addStretch(1)
+
+    def _compact(self) -> bool:
+        d = self._dock
+        return bool(d and d[2] < 270)
+
+    def on_dock_changed(self, old, new) -> None:  # noqa: ANN001
+        compact = bool(new and new[2] < 270)
+        if hasattr(self, "_root_lay"):
+            self._root_lay.setContentsMargins(6 if compact else 10, 6 if compact else 8,
+                                               6 if compact else 10, 8 if compact else 10)
+            self._root_lay.setSpacing(3 if compact else 5)
+        # 宽度变了要按紧凑/普通模式重新生成文字
+        self._champ_key = -1
+        self._style_key = ()
+        self._team_key = ()
 
     # ---------------------------------------------------------------- state
     def set_state(self, st: Dict[str, Any], players: Optional[List[Dict[str, Any]]] = None) -> None:
@@ -175,20 +193,23 @@ class GameSideOverlay(OverlayWindow):
             self.team_row.hide()
             return
         # 玩家 ID 比较长，原来挤在一行 8px 胶囊里看不清；改成每行一个，
-        # 11px 名字 + 金色圆点，最多 4 行。
-        self.team_lay.addWidget(Label(f"开黑队友 · {len(premade)} 人", 9, 700, GOLD))
-        for name in premade[:4]:
+        # 11px 名字 + 金色圆点；窄侧栏自动收一点（10px、去掉行尾开黑胶囊）。
+        compact = self._compact()
+        self.team_lay.addWidget(Label(f"开黑队友 · {len(premade)} 人", 8 if compact else 9, 700, GOLD))
+        limit = 3 if compact else 4
+        for name in premade[:limit]:
             row = QHBoxLayout()
             row.setContentsMargins(0, 0, 0, 0)
-            row.setSpacing(5)
-            row.addWidget(Label("●", 9, 700, GOLD))
-            nm = Label(name, 11, 600, T().text)
+            row.setSpacing(4)
+            row.addWidget(Label("●", 8 if compact else 9, 700, GOLD))
+            nm = Label(name, 10 if compact else 11, 600, T().text)
             nm.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             row.addWidget(nm, 1)
-            row.addWidget(Chip("开黑", GOLD, "rgba(231,176,74,0.14)", size=8))
+            if not compact:
+                row.addWidget(Chip("开黑", GOLD, "rgba(231,176,74,0.14)", size=8))
             self.team_lay.addLayout(row)
-        if len(premade) > 4:
-            self.team_lay.addWidget(Label(f"另有 {len(premade) - 4} 位开黑队友", 8, 400, T().text3))
+        if len(premade) > limit:
+            self.team_lay.addWidget(Label(f"另有 {len(premade) - limit} 位开黑队友", 8, 400, T().text3))
         self.team_row.show()
 
     def _set_tab(self, tab: str) -> None:
@@ -214,9 +235,11 @@ class GameSideOverlay(OverlayWindow):
         secondary = "雪球" if str(champ.get("rangeType") or "") == "melee" else "疾跑"
         self.key_lbl.setText(f"{main_key} 闪现   ·   {other_key} {secondary}")
 
-        info = recommend_spells(int(champ.get("id") or 0) or None, 3, champ)
+        compact = self._compact()
+        info = recommend_spells(int(champ.get("id") or 0) or None, 2 if compact else 3, champ)
         self._spell_info = info
         scope = info.get("scope")
+        self.scope_chip.setVisible(not compact)
         if scope == "champion":
             self.scope_chip.set_style(f"本英雄样本 {info.get('games', 0)}", T().text3, T().bg3)
         elif scope == "all":
@@ -225,9 +248,9 @@ class GameSideOverlay(OverlayWindow):
             self.scope_chip.set_style("通用推荐", T().text3, T().bg3)
 
         for i, row in enumerate(info.get("rows") or []):
-            self.spell_box.addWidget(self._spell_row(row, first=i == 0))
+            self.spell_box.addWidget(self._spell_row(row, first=i == 0, compact=compact))
 
-    def _spell_row(self, row: Dict[str, Any], first: bool = False) -> QWidget:
+    def _spell_row(self, row: Dict[str, Any], first: bool = False, compact: bool = False) -> QWidget:
         w = QWidget()
         if first:
             w.setObjectName("SpellFirst")
@@ -236,24 +259,30 @@ class GameSideOverlay(OverlayWindow):
                 " background: rgba(63,198,192,0.09); }"
             )
         lay = QVBoxLayout(w)
-        lay.setContentsMargins(6, 3, 6, 3)
+        lay.setContentsMargins(4 if compact else 6, 2 if compact else 3, 4 if compact else 6, 2 if compact else 3)
         lay.setSpacing(1)
         top = QHBoxLayout()
         top.setSpacing(4)
-        top.addWidget(Label(str(row.get("label") or ""), 10, 700 if first else 500,
+        top.addWidget(Label(str(row.get("label") or ""), 9 if compact else 10, 700 if first else 500,
                             TEAL if first else T().text3))
-        if first:
+        if first and not compact:
             top.addWidget(Chip("推荐", TEAL, TEAL_SOFT, size=7))
         top.addStretch(1)
         lay.addLayout(top)
         if row.get("wr") is None:
-            metrics = "本地样本不足，先按英雄定位给通用组合"
+            metrics = "样本不足，按定位给通用组合" if compact else "本地样本不足，先按英雄定位给通用组合"
             color = T().text3
         else:
-            metrics = (
-                f"胜率 {fmt_pct(row.get('wr'), 1)}  ·  选取 {fmt_pct(row.get('pr'), 1)}"
-                f"  ·  收益 {float(row.get('ret') or 0) * 100:+.1f}%"
-            )
+            if compact:
+                metrics = (
+                    f"胜{float(row.get('wr')) * 100:.1f}  选{float(row.get('pr') or 0) * 100:.1f}"
+                    f"  益{float(row.get('ret') or 0) * 100:+.1f}%"
+                )
+            else:
+                metrics = (
+                    f"胜率 {fmt_pct(row.get('wr'), 1)}  ·  选取 {fmt_pct(row.get('pr'), 1)}"
+                    f"  ·  收益 {float(row.get('ret') or 0) * 100:+.1f}%"
+                )
             # 首选亮色（白/浅青），其余灰字，避免所有推荐项看起来一样重。
             color = T().text if first else T().text3
         lb = Label(metrics, 8, 500 if first else 400, color)
@@ -272,9 +301,12 @@ class GameSideOverlay(OverlayWindow):
             return
         self.c_avatar.set(self.icons.champion(cid, 60), champ.get("name") or "?", champ.get("tier") or "")
         self.c_name.setText(str(champ.get("name") or "-"))
-        self.c_sub.setText(
-            f"胜率 {fmt_pct(champ.get('wr'), 1)} · 第 {champ.get('rank') or '-'} 名"
-        )
+        if self._compact():
+            self.c_sub.setText(f"胜率 {fmt_pct(champ.get('wr'), 1)} · #{champ.get('rank') or '-'}")
+        else:
+            self.c_sub.setText(
+                f"胜率 {fmt_pct(champ.get('wr'), 1)} · 第 {champ.get('rank') or '-'} 名"
+            )
         self.c_tier.set_tier(champ.get("tier") or "-")
 
     def _render_style(self, picked: tuple) -> None:
@@ -284,8 +316,9 @@ class GameSideOverlay(OverlayWindow):
         if not cid:
             self.style_box.addWidget(Label("选到英雄后显示套路与海克斯", 9, 400, T().text3))
             return
-        self._playstyles = build_playstyles(self.ds, cid, list(picked), 4)
-        self._augs = champion_augments(self.ds, cid, 6)
+        compact = self._compact()
+        self._playstyles = build_playstyles(self.ds, cid, list(picked), 3 if compact else 4)
+        self._augs = champion_augments(self.ds, cid, 4 if compact else 6)
         self._render_tabs()
         if self.tab == "play":
             if not self._playstyles:
@@ -301,6 +334,7 @@ class GameSideOverlay(OverlayWindow):
     def _playstyle_row(self, ps: Dict[str, Any]) -> QWidget:
         w = QWidget()
         picked = bool(ps.get("picked"))
+        compact = self._compact()
         if picked:
             w.setObjectName("PlayPicked")
             w.setStyleSheet(
@@ -308,27 +342,45 @@ class GameSideOverlay(OverlayWindow):
                 " background: rgba(231,176,74,0.06); }"
             )
         lay = QVBoxLayout(w)
-        lay.setContentsMargins(7, 5, 7, 5)
-        lay.setSpacing(3)
+        lay.setContentsMargins(5 if compact else 7, 4 if compact else 5, 5 if compact else 7, 4 if compact else 5)
+        lay.setSpacing(2 if compact else 3)
         head = QHBoxLayout()
-        head.setSpacing(5)
-        title = Label(str(ps.get("title") or ""), 10, 700, T().text)
+        head.setSpacing(4)
+        title_text = str(ps.get("key_name") or ps.get("title") or "") if compact else str(ps.get("title") or "")
+        title = Label(title_text, 9 if compact else 10, 700, T().text)
         title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         head.addWidget(title, 1)
-        if picked:
-            head.addWidget(Chip("已选", GOLD, "rgba(231,176,74,0.16)", size=7))
-        else:
-            head.addWidget(Chip("局内推荐", TEAL, TEAL_SOFT, size=7))
+        if not compact:
+            if picked:
+                head.addWidget(Chip("已选", GOLD, "rgba(231,176,74,0.16)", size=7))
+            else:
+                head.addWidget(Chip("局内推荐", TEAL, TEAL_SOFT, size=7))
         lay.addLayout(head)
-        tags = QHBoxLayout()
-        tags.setSpacing(4)
-        for a in ps.get("augs") or []:
-            tags.addWidget(_tag(("★ " if a.get("key") else "") + str(a.get("name") or ""), bool(a.get("key"))))
-        tags.addStretch(1)
-        lay.addLayout(tags)
+        if compact:
+            # 窄栏放不下两个并排胶囊，改成一枚一行，长海克斯名不再被截断。
+            tags = QVBoxLayout()
+            tags.setContentsMargins(0, 0, 0, 0)
+            tags.setSpacing(2)
+            for a in ps.get("augs") or []:
+                box = QHBoxLayout()
+                box.setContentsMargins(0, 0, 0, 0)
+                box.setSpacing(3)
+                box.addWidget(_tag(("★ " if a.get("key") else "") + str(a.get("name") or ""), bool(a.get("key"))))
+                box.addStretch(1)
+                tags.addLayout(box)
+            lay.addLayout(tags)
+        else:
+            tags = QHBoxLayout()
+            tags.setSpacing(4)
+            for a in ps.get("augs") or []:
+                tags.addWidget(_tag(("★ " if a.get("key") else "") + str(a.get("name") or ""), bool(a.get("key"))))
+            tags.addStretch(1)
+            lay.addLayout(tags)
         items = ps.get("items") or []
         item_names = [str(i.get("name") or "") for i in items[:3] if i.get("name")]
-        if item_names:
+        if compact:
+            txt = f"{ps.get('item_count', len(items))} 件装备"
+        elif item_names:
             extra = f" +{len(items) - 3}" if len(items) > 3 else ""
             txt = f"{ps.get('item_count', len(items))} 件装备：{' / '.join(item_names)}{extra}"
         else:
@@ -340,22 +392,30 @@ class GameSideOverlay(OverlayWindow):
 
     def _augment_row(self, a: Dict[str, Any], key: bool = False) -> QWidget:
         w = QWidget()
+        compact = self._compact()
         lay = QHBoxLayout(w)
-        lay.setContentsMargins(4, 2, 4, 2)
-        lay.setSpacing(6)
-        ic = AugIcon(24)
+        lay.setContentsMargins(3 if compact else 4, 2, 3 if compact else 4, 2)
+        lay.setSpacing(4 if compact else 6)
+        ic = AugIcon(22 if compact else 24)
         ic.set_augment(a, self.icons)
         lay.addWidget(ic)
         col = QVBoxLayout()
         col.setSpacing(0)
-        nm = Label(str(a.get("name") or ""), 9, 700 if key else 600, GOLD if key else T().text2)
+        nm = Label(str(a.get("name") or ""), 8 if compact else 9, 700 if key else 600, GOLD if key else T().text2)
         nm.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         col.addWidget(nm)
-        sub = f"胜率 {fmt_pct(a.get('wr'), 1)}"
-        if a.get("tier"):
-            sub += f" · {a.get('tier')}"
-        if a.get("rank"):
-            sub += f" · 第 {a.get('rank')} 关键"
+        if compact:
+            sub = f"胜 {fmt_pct(a.get('wr'), 1)}"
+            if a.get("tier"):
+                sub += f" · {a.get('tier')}"
+            if a.get("rank"):
+                sub += f" · #{a.get('rank')}"
+        else:
+            sub = f"胜率 {fmt_pct(a.get('wr'), 1)}"
+            if a.get("tier"):
+                sub += f" · {a.get('tier')}"
+            if a.get("rank"):
+                sub += f" · 第 {a.get('rank')} 关键"
         col.addWidget(Label(sub, 8, 400, T().text3))
         lay.addLayout(col, 1)
         return w

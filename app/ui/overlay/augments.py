@@ -5,7 +5,7 @@ from typing import Any, Dict, List, Optional
 
 from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPen
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QBoxLayout, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from ...core.config import Settings
 from ...core.theme import RARITY_CN, RARITY_COLORS, wr_color
@@ -181,6 +181,7 @@ class AugmentOverlay(OverlayWindow):
 
         row = QHBoxLayout()
         row.setSpacing(8)
+        self.row = row
         self.cards: List[AugmentCard] = []
         from ..icons import get_icons
 
@@ -212,6 +213,17 @@ class AugmentOverlay(OverlayWindow):
         pl.addStretch(1)
         lay.addWidget(self.pending)
         self.pending.hide()
+
+    def on_dock_changed(self, old, new) -> None:  # noqa: ANN001
+        # 停靠到窄侧栏时三张卡改成竖排；横排宽度不够会被压得看不清。
+        narrow = bool(new and new[2] < 640)
+        self.row.setDirection(QBoxLayout.Direction.TopToBottom if narrow else QBoxLayout.Direction.LeftToRight)
+        for c in self.cards:
+            c.setMinimumHeight(96 if narrow else 122)
+        # 竖排时卡片贴 top，不把 800 高的侧栏均分成三个巨型空卡
+        if self.layout() is not None:
+            self.layout().setStretch(1, 0 if narrow else 1)
+        self._state_sig = None
 
     # ---------------------------------------------------------- 数据
     def set_state(self, st: Dict[str, Any], evals: List[CandidateEval], champion: Optional[Dict[str, Any]],

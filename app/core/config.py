@@ -64,6 +64,7 @@ class OverlaySettings:
     augments: bool = True
     shop: bool = True
     game_panel: bool = True              # 局内左侧：键位/召唤师技能 + 套路海克斯
+    dock_outside: bool = True            # 窗口化时停靠游戏窗口外侧；全屏/无留白自动折叠
     post_game: bool = True
     champion_cards: bool = True          # 候选英雄卡片数据层
     click_through: bool = True           # 默认穿透，不抢鼠标

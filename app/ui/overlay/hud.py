@@ -6,10 +6,12 @@ import traceback
 from typing import Any, Dict, List, Optional
 
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer
+from PySide6.QtGui import QColor, QCursor, QPainter, QPen
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QPushButton, QVBoxLayout, QWidget
 
 from ...core import paths
 from ...core.config import Settings
+from ...services import dock, gamewin
 from ...services.dataset import get_dataset
 from ...services.history import get_history
 from ...services.overlay_policy import plan_overlays
@@ -22,6 +24,35 @@ from .champselect import ChampSelectOverlay
 from .champ_hints import ChampHintsOverlay
 from .gamepanel import GameSideOverlay
 from .shop import ShopOverlay
+
+
+class EdgeTab(OverlayWindow):
+    """全屏/无留白时的左边缘折叠标签；鼠标移上去才展开侧栏。"""
+
+    def __init__(self, settings: Settings, session: GameSession) -> None:
+        super().__init__(settings, session, "edgetab")
+        self.animate_show = False
+        self.set_click_through(True)
+        self.setToolTip("鼠标移到屏幕左边缘展开 HexVect 侧栏")
+
+    def show_tab(self, rect) -> None:  # noqa: ANN001
+        x, y, w, h = [int(v) for v in rect]
+        if self.geometry().getRect() != (x, y, w, h):
+            self.setGeometry(x, y, w, h)
+        if not self.isVisible():
+            self.show()
+            self.raise_()
+            self._apply_win32(True)
+
+    def paintEvent(self, e):  # noqa: ANN001
+        self.paint_shell(8)
+        t = T()
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(QPen(QColor(t.accent), 1))
+        p.setFont(t.font(9, 700))
+        p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "侧\n栏")
+        p.end()
 
 
 class PostGameOverlay(OverlayWindow):
@@ -158,6 +189,22 @@ class HudManager(QObject):
         self._champ_recheck.setSingleShot(True)
         self._champ_recheck.setInterval(1250)
         self._champ_recheck.timeout.connect(lambda: self.on_state(self._last_st) if self._last_st else None)
+        # 外侧停靠 / 全屏边缘折叠
+        self._dock_mode = "inside"       # inside | dock | edge
+        self._dock_monitor = None
+        self._active_dock: List[tuple] = []
+        self._fs_active: List[OverlayWindow] = []
+        self._fs_force_names: set = set()
+        self._fs_peek = False
+        self._fs_last_over = 0.0
+        self._edge_tab: Optional[EdgeTab] = None
+        self._fs_timer = QTimer(self)
+        self._fs_timer.setInterval(120)
+        self._fs_timer.timeout.connect(self._fs_poll)
+        self._dock_timer = QTimer(self)
+        self._dock_timer.setInterval(650)
+        self._dock_timer.timeout.connect(self._dock_tick)
+        self._dock_timer.start()
         app = QApplication.instance()
         if app is not None:
             app.installEventFilter(self)
@@ -199,6 +246,121 @@ class HudManager(QObject):
             self._post = PostGameOverlay(self.s, self.session)
         return self._post
 
+    # ---------------------------------------------------------- 外侧停靠
+    def _all_overlay_widgets(self) -> List[OverlayWindow]:
+        return [ov for ov in (self._champ, self._game, self._aug, self._shop, self._post) if ov is not None]
+
+    def _ensure_edge_tab(self) -> EdgeTab:
+        if self._edge_tab is None:
+            self._edge_tab = EdgeTab(self.s, self.session)
+        return self._edge_tab
+
+    def _hide_edge_tab(self) -> None:
+        if self._edge_tab is not None and self._edge_tab.isVisible():
+            self._edge_tab.hide()
+
+    def _apply_docking(self, active: Optional[List[tuple]] = None) -> None:
+        if active is None:
+            active = list(self._active_dock)
+        self._active_dock = list(active)
+        names = [n for n, _ in active]
+        prev_edge = self._dock_mode == "edge"
+        prev_peek = self._fs_peek if prev_edge else False
+        mode = "inside"
+        mon = None
+        rects: Dict[str, tuple] = {}
+        if self.s.overlay.dock_outside and active:
+            metrics = gamewin.game_window_metrics()
+            if metrics:
+                res = dock.window_dock(names, metrics["game"], metrics["monitor"])
+                if res["mode"] == "dock":
+                    mode = "dock"
+                    mon = metrics["monitor"]
+                    rects = dict(res["rects"])  # type: ignore[arg-type]
+                else:
+                    mode = "edge"
+                    mon = metrics["monitor"]
+                    rects = dock.edge_dock(names, mon)
+        self._dock_mode = mode
+        self._dock_monitor = mon
+        if mode == "dock":
+            self._fs_peek = False
+            self._fs_last_over = 0.0
+            self._fs_active = []
+            self._fs_force_names = set()
+            self._fs_timer.stop()
+            self._hide_edge_tab()
+        elif mode == "edge":
+            self._fs_active = [ov for _, ov in active]
+            self._fs_force_names = {"augments", "post"} & set(names)
+            self._fs_peek = prev_peek
+            if not self._fs_timer.isActive():
+                self._fs_timer.start()
+        else:
+            self._fs_peek = False
+            self._fs_active = []
+            self._fs_force_names = set()
+            self._fs_timer.stop()
+            self._hide_edge_tab()
+        active_ovs = [ov for _, ov in active]
+        for n, ov in active:
+            ov.set_dock(rects.get(n))
+        for ov in self._all_overlay_widgets():
+            if ov not in active_ovs:
+                ov.clear_dock()
+
+    def _fs_sync(self) -> None:
+        if self._dock_mode != "edge" or not self._fs_active or self._dock_monitor is None:
+            self._hide_edge_tab()
+            return
+        for ov in self._fs_active:
+            if self._fs_peek or ov.name in self._fs_force_names:
+                self._show_raw(ov)
+            else:
+                self._hide(ov)
+        if self._fs_peek:
+            self._hide_edge_tab()
+        else:
+            self._ensure_edge_tab().show_tab(dock.edge_tab_rect(self._dock_monitor))
+
+    def _fs_poll(self) -> None:
+        if not self._enabled:
+            return
+        if self._dock_mode != "edge" or self._dock_monitor is None:
+            return
+        mon = self._dock_monitor
+        ml, mt, mw, mh = mon
+        pos = QCursor.pos()
+        px, py = int(pos.x()), int(pos.y())
+        over = px <= ml + 4
+        tab = dock.edge_tab_rect(mon)
+        if tab[0] <= px <= tab[0] + tab[2] and tab[1] <= py <= tab[1] + tab[3]:
+            over = True
+        if not over:
+            for ov in self._fs_active:
+                if ov.isVisible() and ov.geometry().contains(pos):
+                    over = True
+                    break
+        now = time.monotonic()
+        if over:
+            self._fs_last_over = now
+            if not self._fs_peek:
+                self._fs_peek = True
+                self._fs_sync()
+        elif self._fs_peek and now - self._fs_last_over > 1.1:
+            self._fs_peek = False
+            self._fs_sync()
+
+    def _dock_tick(self) -> None:
+        if not self._last_st or not self._enabled or not self._active_dock:
+            return
+        try:
+            self._apply_docking()
+            if self._dock_mode == "edge":
+                self._fs_sync()
+        except Exception as exc:  # noqa: BLE001
+            self._overlay_error("dock.tick", exc)
+
     # ---------------------------------------------------------- 状态路由
     @staticmethod
     def _shop_block_deadline(st: Dict[str, Any], now: float, current: float) -> float:
@@ -219,7 +381,7 @@ class HudManager(QObject):
         # 独占全屏 → 浮层可能不显示，提示一次
         if st.get("fullscreen") and not self._warned_fullscreen:
             self._warned_fullscreen = True
-            toast("检测到全屏模式：浮层可能被遮挡，建议在游戏设置里改为「无边框」", 4200)
+            toast("检测到全屏：侧栏折叠为左边缘小标签，鼠标移到屏幕左边缘展开；建议改用窗口化并留出侧边，可常驻外侧", 4600)
 
         if phase == "ChampSelect":
             self._champ_last_seen = now
@@ -254,6 +416,21 @@ class HudManager(QObject):
             and now - self._champ_last_seen < 1.2
         )
         plan = plan_overlays(st, o, shop_ready=shop_ready, champ_grace=champ_grace)
+        active: List[tuple] = []
+        try:
+            if plan.champ:
+                active.append(("champ", self.champ))
+            if plan.game:
+                active.append(("game", self.game))
+            if plan.augments:
+                active.append(("aug", self.aug))
+            if plan.shop:
+                active.append(("shop", self.shop))
+            if plan.post:
+                active.append(("post", self.post))
+            self._apply_docking(active)
+        except Exception as exc:  # noqa: BLE001
+            self._overlay_error("dock.apply", exc)
 
         # 先隐藏不该显示的，顺序上先收商店，防止它压住即将出现的海克斯。
         # 正在 Ctrl+拖动的商店不要被 OCR 抖动收掉，松手后下一帧再按策略处理。
@@ -353,6 +530,12 @@ class HudManager(QObject):
                 self._show(self.post)
             except Exception as exc:  # noqa: BLE001
                 self._overlay_error("post", exc)
+
+        if self._dock_mode == "edge":
+            try:
+                self._fs_sync()
+            except Exception as exc:  # noqa: BLE001
+                self._overlay_error("dock.sync", exc)
 
     def _card_candidates(self, st: Dict[str, Any]) -> List[Dict[str, Any]]:
         ids = list(st.get("bench") or []) + list(st.get("offer_ids") or [])
@@ -454,6 +637,13 @@ class HudManager(QObject):
             pass
 
     def _show(self, ov: OverlayWindow) -> None:
+        # 全屏/无留白边缘模式下，常驻面板先折叠；只有鼠标移到左边缘或
+        # 强制弹出的海克斯/赛后浮层才显示，避免挡住游戏文字和图片。
+        if self._dock_mode == "edge" and not (self._fs_peek or ov.name in self._fs_force_names):
+            return
+        self._show_raw(ov)
+
+    def _show_raw(self, ov: OverlayWindow) -> None:
         # 已可见就不要再 raise：每次状态刷新都抬升顶层窗口会造成周期性闪烁。
         if not ov.isVisible():
             try:
@@ -481,6 +671,18 @@ class HudManager(QObject):
         except Exception:  # noqa: BLE001
             pass
 
+    def _fs_open_manual(self, name: str, ov: Optional[OverlayWindow]) -> None:
+        """全屏边缘模式下按快捷键临时展开指定面板（鼠标移开后自动收起）。"""
+        if self._dock_mode != "edge" or ov is None:
+            return
+        active = list(self._active_dock)
+        if not any(o is ov for _, o in active):
+            active.append((name, ov))
+            self._apply_docking(active)
+        self._fs_last_over = time.monotonic()
+        self._fs_peek = True
+        self._fs_sync()
+
     def toggle_key(self, key: str) -> None:
         if key == "shop" and self._shop is None:
             # OCR 没命中时 Alt+2 不能什么都不做：按当前对局状态强制建一次，
@@ -497,12 +699,15 @@ class HudManager(QObject):
                 toast("装备推荐暂时没有数据")
                 return
             self._shop_manual_until = time.monotonic() + 8.0
+            self._fs_open_manual("shop", self.shop)
             self.shop.anchor_right()
             self._show(self.shop)
             return
         ov = {"aug": self._aug, "shop": self._shop, "damage": self._post}.get(key)
         if ov is None:
             return
+        if self._dock_mode == "edge" and key in ("aug", "shop", "damage"):
+            self._fs_open_manual("post" if key == "damage" else key, ov)
         if ov.isVisible():
             if key == "shop":
                 self._shop_manual_until = 0.0
@@ -530,11 +735,19 @@ class HudManager(QObject):
                 ov.setWindowOpacity(max(0.3, self.s.overlay.opacity / 100))
                 ov.set_click_through(False if ov in interactive else self.s.overlay.click_through)
                 ov.reposition()
+        try:
+            self._apply_docking()
+        except Exception:  # noqa: BLE001
+            pass
 
     def close_all(self) -> None:
-        for ov in (self._champ, self._hints, self._aug, self._shop, self._post, self._game):
+        self._hide_edge_tab()
+        for ov in (self._champ, self._hints, self._aug, self._shop, self._post, self._game, self._edge_tab):
             if ov is not None:
-                ov.close()
+                try:
+                    ov.close()
+                except Exception:  # noqa: BLE001
+                    pass
 
     # ---------------------------------------------------------- 预览
     def _demo_state(self) -> Dict[str, Any]:

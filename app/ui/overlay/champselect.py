@@ -38,37 +38,39 @@ def _bench_tier_color(tier) -> str:
 
 class CandidateCard(QWidget):
     def __init__(self, champ: Dict[str, Any], icons, onclick, parent: Optional[QWidget] = None,
-                 primary: bool = False, mode: str = "pick") -> None:
+                 primary: bool = False, mode: str = "pick", compact: bool = False) -> None:
         super().__init__(parent)
         self.champ = champ
         self.hover = False
         self.primary = primary
         self.mode = mode
-        self.setFixedHeight(50)
+        self.compact = compact
+        self.setFixedHeight(44 if compact else 50)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self._onclick = onclick
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(8, 5, 8, 5)
-        lay.setSpacing(8)
-        av = Avatar(34, 9)
+        lay.setContentsMargins(6 if compact else 8, 4 if compact else 5, 6 if compact else 8, 4 if compact else 5)
+        lay.setSpacing(5 if compact else 8)
+        av = Avatar(30 if compact else 34, 8 if compact else 9)
         av.set(icons.champion(champ["id"], 70), champ["name"], champ.get("tier") or "")
         lay.addWidget(av)
         col = QVBoxLayout()
-        col.setSpacing(1)
+        col.setSpacing(0 if compact else 1)
         top = QHBoxLayout()
-        top.setSpacing(5)
-        top.addWidget(Label(champ["name"], 11, 600, TEAL if primary else T().text))
-        top.addWidget(TierBadge(champ.get("tier") or "-", 15, color=_bench_tier_color(champ.get("tier"))))
-        if primary:
+        top.setSpacing(3 if compact else 5)
+        top.addWidget(Label(champ["name"], 10 if compact else 11, 600, TEAL if primary else T().text))
+        top.addWidget(TierBadge(champ.get("tier") or "-", 14 if compact else 15, color=_bench_tier_color(champ.get("tier"))))
+        if primary and not compact:
             top.addWidget(Chip("首选", TEAL, "rgba(63,198,192,0.16)", size=7))
         top.addStretch(1)
         col.addLayout(top)
         sub = QHBoxLayout()
-        sub.setSpacing(6)
-        sub.addWidget(Label(f"#{champ.get('rank') or '-'}", 8, 500, T().text3, numeric=True))
-        sub.addWidget(Label(f"胜率 {fmt_pct(champ.get('wr'), 2)}", 9, 500, _wr_font(champ.get("wr"))))
+        sub.setSpacing(4 if compact else 6)
+        sub.addWidget(Label(f"#{champ.get('rank') or '-'}", 8, 500, T().text3))
+        sub.addWidget(Label(f"胜率 {fmt_pct(champ.get('wr'), 2)}", 8 if compact else 9, 500, _wr_font(champ.get("wr"))))
         sub.addStretch(1)
-        sub.addWidget(Label(f"选取 {fmt_pct(champ.get('pr'), 1)}", 8, 400, T().text3, numeric=True))
+        if not compact:
+            sub.addWidget(Label(f"选取 {fmt_pct(champ.get('pr'), 1)}", 8, 400, T().text3))
         col.addLayout(sub)
         lay.addLayout(col, 1)
 
@@ -231,25 +233,30 @@ class ChampSelectOverlay(OverlayWindow):
             hl.addStretch(1)
             self.my_lay.addWidget(hint)
         if my:
+            compact = self._compact()
             row = QWidget()
             # 顶部当前英雄行是重点信息，任何情况下都不允许被压成一条边框。
-            row.setMinimumHeight(46)
+            row.setMinimumHeight(42 if compact else 46)
             rl = QHBoxLayout(row)
             rl.setContentsMargins(2, 2, 2, 4)
-            rl.setSpacing(8)
-            av = Avatar(40, 10)
+            rl.setSpacing(6 if compact else 8)
+            av = Avatar(34 if compact else 40, 9 if compact else 10)
             av.set(self.icons.champion(my["id"], 80), my["name"], my.get("tier") or "")
             recommended_now = bool(self._recommend_id) and int(my.get("id") or 0) == int(self._recommend_id)
             # 选人主色用青色，金色只留给 S/A 档位、开黑与已选；不再整块金黄色
             av.set_ring(None)
             rl.addWidget(av)
             col = QVBoxLayout()
-            col.setSpacing(1)
-            col.addWidget(Label(my["name"], 13, 700, TEAL if recommended_now else T().text))
-            col.addWidget(Label(f"胜率 {fmt_pct(my.get('wr'), 2)} · 选取 {fmt_pct(my.get('pr'), 1)}", 9, 500, _wr_font(my.get("wr"))))
+            col.setSpacing(0 if compact else 1)
+            col.addWidget(Label(my["name"], 12 if compact else 13, 700, TEAL if recommended_now else T().text))
+            if compact:
+                sub_my = f"胜率 {fmt_pct(my.get('wr'), 2)}"
+            else:
+                sub_my = f"胜率 {fmt_pct(my.get('wr'), 2)} · 选取 {fmt_pct(my.get('pr'), 1)}"
+            col.addWidget(Label(sub_my, 8 if compact else 9, 500, _wr_font(my.get("wr"))))
             rl.addLayout(col, 1)
-            rl.addWidget(TierBadge(my.get("tier") or "-", 22, color=_bench_tier_color(my.get("tier"))))
-            if recommended_now:
+            rl.addWidget(TierBadge(my.get("tier") or "-", 20 if compact else 22, color=_bench_tier_color(my.get("tier"))))
+            if recommended_now and not compact:
                 rl.addWidget(Chip("首选推荐", TEAL, "rgba(63,198,192,0.16)", size=8))
                 row.setObjectName("RecommendedRow")
                 row.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
@@ -284,7 +291,8 @@ class ChampSelectOverlay(OverlayWindow):
             tip.setWordWrap(True)
             self.list_lay.addWidget(tip)
         for c in bench[:5]:
-            card = CandidateCard(c, self.icons, self._choose, primary=(c is best), mode="bench" if is_bench else "pick")
+            card = CandidateCard(c, self.icons, self._choose, primary=(c is best),
+                                 mode="bench" if is_bench else "pick", compact=self._compact())
             self.list_lay.addWidget(card)
 
         # 选人浮层只保留当前英雄 + 候选/备战席；队友列表已移到局内综合侧栏的
@@ -311,6 +319,13 @@ class ChampSelectOverlay(OverlayWindow):
         # 仅靠 set_state 里那次 fit 会停在初始的 66px 高度。
         self.fit_content(0.78, 140)
         self.reposition()
+
+    def _compact(self) -> bool:
+        d = self._dock
+        return bool(d and d[2] < 270)
+
+    def on_dock_changed(self, old, new) -> None:  # noqa: ANN001
+        self._render_key = None
 
     def _apply_width(self) -> None:
         _, _, sw, _ = self.screen_rect()

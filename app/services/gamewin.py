@@ -187,6 +187,43 @@ def find_client_window(max_age: float = 0.40) -> Optional[Tuple[int, WinRect]]:
     return best
 
 
+def monitor_rect_for(hwnd: int) -> Optional[WinRect]:
+    """游戏窗口所在显示器的完整矩形（不是工作区，任务栏也算可用外侧留白）。"""
+    try:
+        user32.MonitorFromWindow.restype = wt.HANDLE
+        m = user32.MonitorFromWindow(wt.HWND(int(hwnd)), 2)  # MONITOR_DEFAULTTONEAREST
+        if not m:
+            return None
+
+        class MONITORINFO(ctypes.Structure):
+            _fields_ = [("cbSize", wt.DWORD), ("rcMonitor", wt.RECT), ("rcWork", wt.RECT), ("dwFlags", wt.DWORD)]
+
+        mi = MONITORINFO()
+        mi.cbSize = ctypes.sizeof(MONITORINFO)
+        if not user32.GetMonitorInfoW(m, ctypes.byref(mi)):
+            return None
+        r = mi.rcMonitor
+        return WinRect(r.left, r.top, r.right, r.bottom)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def game_window_metrics() -> Optional[dict]:
+    """{hwnd, game:{left,top,width,height}, monitor:(left,top,w,h), windowed}；无游戏窗返回 None。"""
+    hit = find_game_window()
+    if not hit:
+        return None
+    hwnd, rect = hit
+    mon = monitor_rect_for(hwnd)
+    if mon is None:
+        return None
+    return {
+        "hwnd": hwnd,
+        "game": {"left": rect.left, "top": rect.top, "width": rect.width, "height": rect.height},
+        "monitor": (mon.left, mon.top, mon.width, mon.height),
+    }
+
+
 def is_exclusive_fullscreen(rect: WinRect) -> bool:
     """窗口矩形与所在显示器完全重合且无边框 → 判定为独占全屏/全屏。"""
     try:

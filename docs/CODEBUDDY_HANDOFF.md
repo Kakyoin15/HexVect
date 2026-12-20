@@ -1,13 +1,13 @@
 # Codebuddy 接手说明
 
-最后更新：2026-12-15 · 当前版本：**1.2.1**
+最后更新：2026-12-20 · 当前版本：**1.3.0**
 
 ## 0. 最重要的事
 
 - **项目根目录是 `E:\HaiDouAssistant`**，不是 WorkBuddy 的 space 目录
   （`C:\Users\86130\WorkBuddy\spaces\2026_12_01_14-29-25` 只是会话工作区，不是源码）。
-- 版本号在 `app/core/paths.py` 的 `VERSION`，当前为 `1.2.1`。
-- 项目已建立 git：基线提交 `6bf8e02`，回退标签 `v1.0.105`、`v1.1.0` … `v1.2.0`。改代码前先确认 `git status` 干净；出问题用 `git diff` / `git checkout v1.0.105` 回退。
+- 版本号在 `app/core/paths.py` 的 `VERSION`，当前为 `1.3.0`。
+- 项目已建立 git：基线提交 `6bf8e02`，回退标签 `v1.0.105`、`v1.1.0` … `v1.2.1`。改代码前先确认 `git status` 干净；出问题用 `git diff` / `git checkout v1.0.105` 回退。
 - **不要删除**：
   - `%APPDATA%\HexVect\`：用户设置、战绩、日志、截图。
   - `release/`、`dist/`：给用户的分发包。
@@ -85,6 +85,26 @@ python app/tools/build_dataset.py
   - 重识别 0.4s，balanced/quality 下 InGame 轮询约 100ms。
 - 用一张 2560×1440 的真实三选一截图测试，3 张名字全部识别正确。
 - 回归新增“描述行不能生成候选”断言。
+
+### 1.3.0（已完成）
+
+- 新增 `app/services/dock.py`（纯几何）：
+  - `window_dock(active, game, monitor)`：窗口化时选左/右外侧留白停靠，紧贴游戏；高度=游戏高度；宽度=min(430, 留白-4)，不足 160 或全屏返回 `mode=edge`；
+  - 两侧都有留白：champ/post 左、shop/aug 右、game 在选人时放右（避免与 champ 同侧）；只有一侧：同侧按权重上下分；
+  - `edge_dock/edge_tab_rect`：全屏时左边缘 30×110 标签 + 80% 屏高临时面板。
+- `gamewin.py` 增加 `monitor_rect_for()` / `game_window_metrics()`（按游戏窗口所在显示器算留白）。
+- `OverlayWindow` 增加 `set_dock/clear_dock/on_dock_changed`；停靠时 `anchor/fit_content/reposition/content_height/show_overlay` 全部服从停靠槽（并在 show 后拉回几何，避免 Qt 按 sizeHint 改尺寸）。
+- `HudManager`：
+  - `_apply_docking` 每帧状态/650ms 定时器重新计算停靠；
+  - 全屏/无留白进入 edge：常驻面板默认隐藏，只显示左边缘 `EdgeTab`；鼠标到左边缘/标签或进入展开面板才显示，离开 1.1s 收起；
+  - `_fs_force_names={"augments","post"}`：海克斯选择与赛后浮层自动展开；`_fs_open_manual` 供 Alt+1/2/3 临时展开；
+  - `OverlaySettings.dock_outside=True`，设置→浮层新增“悬浮窗外侧贴边”开关；全屏 toast 提示改为边缘折叠说明。
+- 窄栏紧凑：`GameSideOverlay`（<270：2 条技能推荐短格式、套路 3 条、关键海克斯竖排、开黑 10px 去行尾胶囊、海克斯 4 条）；`ChampSelectOverlay`/`CandidateCard`（<270：隐藏“选取”列、头像/字号收小）；`AugmentOverlay`（停靠宽<640：三张卡竖排、卡片贴顶）。
+- 回归新增 `check_dock_layout`（左右外侧、单侧上下分、全屏/无留白 edge、不覆盖游戏）；共 35 项。
+- 实测：窗口化 1920 屏、游戏 (400,100,1200,800) → 局内 game 侧栏 (2,100,396,800)；选人 champ (2,100,396,800)+game (1602,100,316,800)；左留白 188 时 game (2,60,184,516)+champ (2,580,184,380)；改窗口尺寸后 650ms 内跟随；全屏时 hidden+tab、peek 后 (4,108,380,864) 显示。
+- 交付：`release/HexVect_Windows_v1.3.0.zip`（SHA256 `C6C693EDC02211E93461E3845EB88CCDC3099790E65B92F8503F11ED53C182CF`）；
+  目录版 `release/HexVect_Windows_1.3.0/HexVect/`，开发态 `dist/HexVect/`。
+- 回退点：git 标签 `v1.2.1`、`v1.2.0` … `v1.0.105`；对应目录版和 zip 均保留。
 
 ### 1.2.1（已完成）
 
@@ -372,7 +392,7 @@ E:\HaiDouAssistant
 不解析封包、不改客户端文件、不做反作弊对抗。不要删除用户数据目录
 %APPDATA%\HexVect，也不要直接删除 dist/release/_stale_builds。
 
-当前版本 1.2.1，当前任务是：
+当前版本 1.3.0，当前任务是：
 【在这里写你要它做的事】
 
 工作流程：

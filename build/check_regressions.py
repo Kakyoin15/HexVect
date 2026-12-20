@@ -670,6 +670,41 @@ def check_short_augment_ocr() -> None:
     assert by_name["豪猪"] in read("豪诸", 30, 0.4)
 
 
+def check_dock_layout() -> None:
+    """外侧停靠：窗口化贴游戏边缘且不覆盖游戏；全屏/无留白转边缘折叠模式。"""
+    from app.services import dock
+
+    mon = (0, 0, 1920, 1080)
+    game = {"left": 400, "top": 100, "width": 1200, "height": 800}
+    res = dock.window_dock(["game", "champ"], game, mon)
+    assert res["mode"] == "dock", res
+    rects = res["rects"]
+    assert "game" in rects and "champ" in rects
+    for name, (x, y, w, h) in rects.items():
+        assert w >= 160 and h == 800 and y == 100, (name, rects[name])
+    # 左右各一个：champ 在左外侧、game 在右外侧，都不进入游戏矩形 [400,1600]
+    cx, cy, cw, ch = rects["champ"]
+    gx, gy, gw, gh = rects["game"]
+    assert cx + cw <= 400 and gx >= 1600, rects
+    # 只有左侧留白：两个面板同侧上下分，不重叠
+    game2 = {"left": 200, "top": 100, "width": 1720, "height": 800}
+    res2 = dock.window_dock(["game", "champ"], game2, mon)
+    assert res2["mode"] == "dock"
+    r2 = res2["rects"]
+    assert all(x + w <= 200 for x, y, w, h in r2.values()), r2
+    (_, y1, _, h1), (_, y2, _, h2) = sorted(r2.values(), key=lambda t: t[1])
+    assert y1 == 100 and abs((y2) - (y1 + h1 + 4)) < 2 and y2 + h2 <= 901, r2
+    # 全屏或无左右留白：edge，不返回 dock rects
+    res3 = dock.window_dock(["game", "champ"], {"left": 0, "top": 0, "width": 1920, "height": 1080}, mon)
+    assert res3["mode"] == "edge" and not res3["rects"]
+    res4 = dock.window_dock(["game"], {"left": 8, "top": 40, "width": 1904, "height": 1040}, mon)
+    assert res4["mode"] == "edge"
+    er = dock.edge_dock(["game", "champ"], mon)
+    assert er and all(x >= 0 and x + w <= 1920 and y >= 0 and y + h <= 1080 for x, y, w, h in er.values())
+    tab = dock.edge_tab_rect(mon)
+    assert tab[0] == 0 and tab[2] == 30 and tab[1] > 0
+
+
 def check_first_recommend_pick_rate() -> None:
     """推荐首选不能给选取率 0.0%/未知的候选（冰寒 0.0% 还当首选的问题）。"""
     from app.services.dataset import get_dataset
@@ -1021,6 +1056,7 @@ def main() -> int:
     check_premade_inference()
     check_short_augment_ocr()
     check_first_recommend_pick_rate()
+    check_dock_layout()
     check_gamepanel_and_playstyles()
     check_bench_tier_colors()
     check_augment_slots_ok()
