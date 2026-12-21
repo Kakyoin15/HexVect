@@ -14,7 +14,7 @@
 ### 软件界面
 
 ![软件主窗口1](docs/images/首页界面1.png)
-![软件主窗口2]docs\images\首页界面2.png"
+![软件主窗口2](docs/images/首页界面2.png)
 
 ### 功能界面
 
