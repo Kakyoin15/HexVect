@@ -9,6 +9,22 @@
 > - 自动化功能（自动接受对局、自动点赞、自动返回房间、自动换召唤师技能等）默认全部关闭，需自行开启；详细风险见 [docs/SAFETY.md](docs/SAFETY.md)。
 > - 本仓库为非商业个人学习作品，代码以 MIT 许可发布；素材与数据版权归 Riot Games 及第三方所有（见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)），权利人可联系删除。
 
+## 下载 / Download
+
+[![GitHub release](https://img.shields.io/github/v/release/Kakyoin15/HexVect?style=flat-square)](https://github.com/Kakyoin15/HexVect/releases)
+[![Windows](https://img.shields.io/badge/Windows%2010%2F11-x64-0078D6?style=flat-square&logo=windows)](https://github.com/Kakyoin15/HexVect/releases/latest)
+[![Installer](https://img.shields.io/badge/Installer-推荐-2ea44f?style=flat-square&logo=windows)](https://github.com/Kakyoin15/HexVect/releases/latest)
+[![Portable](https://img.shields.io/badge/Portable-免安装-0969da?style=flat-square&logo=windows)](https://github.com/Kakyoin15/HexVect/releases/latest)
+
+| 版本 | 适合 | 下载 |
+|---|---|---|
+| **安装版（推荐）** | 普通玩家：双击安装，自动创建开始菜单/桌面快捷方式与卸载入口 | [HexVect_Setup_1.5.1.exe](https://github.com/Kakyoin15/HexVect/releases/latest/download/HexVect_Setup_1.5.1.exe) |
+| **免安装版（网吧 / 绿色版）** | 解压即用；网吧、多机、U 盘 | [HexVect_Windows_v1.5.1.zip](https://github.com/Kakyoin15/HexVect/releases/latest/download/HexVect_Windows_v1.5.1.zip) |
+
+- 安装版默认装到 `%LOCALAPPDATA%\Programs\HexVect`，**不需要管理员权限**；卸载时保留 `%APPDATA%\HexVect` 里的设置、战绩与截图。
+- 两个版本功能完全一致，使用同一个版本号；网吧/无法安装的电脑请用免安装版。
+- 未做代码签名，SmartScreen 可能提示“Windows 已保护你的电脑”：点“更多信息 → 仍要运行”即可。
+
 ### 1.5.1 重点
 
 - 删除彩蛋视频：移除连点 Logo 触发的 `easter.mp4` 视频彩蛋（不再随包分发视频，也不再打包 QtMultimedia/视频解码组件）；左侧 Logo 点击不再有任何隐藏反应。
@@ -219,13 +235,16 @@ python run.py
 ```bash
 python build/build_exe.py            # 目录版（推荐，启动快）
 python build/build_exe.py --onefile  # 单文件版（分发方便，首次启动稍慢）
+python build/build_installer.py      # 安装版（Inno Setup，需先装 Inno Setup 7 并生成 release 目录）
 ```
 
 产物：
 - `dist/HexVect/HexVect.exe`（目录版）
 - `dist/HexVect.exe`（单文件版）
+- `release/HexVect_Setup_<version>.exe`（安装版，当前用户安装、无需管理员）
 
-> 单文件版首次启动会把运行库解压到临时目录，低配机器建议用目录版。
+> 单文件版首次启动会把运行库解压到临时目录，低配机器建议用目录版。  
+> 安装版脚本在 `build/installer.iss`；Inno Setup 可用 `build/tools/InnoSetup7/ISCC.exe` 或系统安装版（也可用环境变量 `INNO_SETUP_ISCC` 指定）。
 
 ### 首次使用
 

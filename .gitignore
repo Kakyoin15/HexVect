@@ -5,6 +5,11 @@ __pycache__/
 .venv/
 venv/
 
+# 本地构建工具（Inno Setup 等，不进仓库）
+build/tools/
+build/*.log
+build/HexVect.spec
+
 # 本地构建产物
 build/pyi/
 build/pyi_onefile/

@@ -97,6 +97,16 @@ python app/tools/build_dataset.py
 - 回归新增 `check_no_video_easter_egg`（文件/引用/QtMultimedia/logo_clicked 均不存在），共 39 项。
 - 交付：`release/HexVect_Windows_v1.5.1.zip`（SHA256 `64AE23147D56C53485EE868214D80E3FA7B9BA08676178B7D5542E571F7162A2`）；目录版 `release/HexVect_Windows_1.5.1/HexVect/`，开发态 `dist/HexVect/`。
 - 产物校验：dist 中 `*easter*` 0 个、`*Multimedia*` 0 个；zip 77.7MB（1.5.0 为 88.0MB，去掉视频/多媒体组件后缩小约 10MB）。
+- 新增 Windows 安装版（1.5.1）：
+  - 新增 `build/installer.iss`（Inno Setup 7）+ `build/build_installer.py`；
+  - 默认装到 `{localappdata}\Programs\HexVect`、`PrivilegesRequired=lowest`（无需管理员）；创建开始菜单/桌面快捷方式与卸载器；`LicenseFile=..\LICENSE`；附带 `使用说明.txt`；不删除 `%APPDATA%\HexVect`（保留设置/战绩/截图）；
+  - 在 `build/tools/InnoSetup7/` 本地安装 Inno Setup 7.1.1（已在 `.gitignore` 忽略）；构建命令 `python build/build_installer.py`（自动先跑回归）；
+  - 产物 `release/HexVect_Setup_1.5.1.exe`，55.6MB，SHA256 `89E55552AAF844B4EB5AC29B44ED577BBEBE51F2FC3894E635A7FF36460FE463`；
+  - 工具沙箱阻止了静默安装/卸载执行（Start-Process 需安全确认，exit=5），**未在沙箱内完成真实安装向导测试**；ISCC 编译成功，需用户本机双击安装/卸载验证一次。
+- GitHub 标注：
+  - README 顶部新增“下载 / Download”徽章与安装版/免安装版对比表（指向 `Kakyoin15/HexVect/releases/latest/download/...`），打包章节补充 `python build/build_installer.py`；
+  - 新增 `docs/RELEASE_v1.5.1.md`（GitHub Release 正文模板，含双版本下载、哈希、更新内容、风险提示）；
+  - 仓库远端已配置 `origin=https://github.com/Kakyoin15/HexVect.git`、分支 `main`；本会话无 git 可执行文件/无 GitHub 凭据，改动只能提交到本地，需用户 push 并用两个附件创建/更新 Release。
 - 回退点：git 标签 `v1.5.0`、`v1.4.0`、`v1.3.1` … `v1.0.105`；对应目录版和 zip 均保留。
 
 ### 1.5.0（已完成）
