@@ -400,24 +400,6 @@ class _LogoMark(QWidget):
         self._size = size
         self.setFixedSize(size, size)
 
-    def mouseReleaseEvent(self, e):  # noqa: ANN001
-        if e.button() != Qt.MouseButton.LeftButton:
-            return
-        if getattr(self, "_video_armed", False):
-            self._video_armed = False
-            self._clicks = 0
-            from .easter_video import show_easter_video
-
-            show_easter_video(self.window())
-            return
-        self._clicks = getattr(self, "_clicks", 0) + 1
-        if self._clicks >= 5:
-            from PySide6.QtWidgets import QMessageBox
-
-            QMessageBox.information(self.window(), "HexVect", "别点我了！")
-            self._clicks = 0
-            self._video_armed = True
-
     def paintEvent(self, e):  # noqa: ANN001
         from PySide6.QtGui import QPainterPath
 

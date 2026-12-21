@@ -33,6 +33,8 @@ EXCLUDE = [
     "PySide6.QtWebEngineWidgets", "PySide6.QtQml", "PySide6.QtQuick",
     "PySide6.Qt3DCore", "PySide6.QtNetworkAuth",
     "PySide6.QtPdf", "PySide6.QtCharts", "PySide6.QtDataVisualization",
+    # 彩蛋视频已删除，不再需要 QtMultimedia（避免白带视频/音频解码 DLL）
+    "PySide6.QtMultimedia", "PySide6.QtMultimediaWidgets",
 ]
 
 

@@ -826,6 +826,20 @@ def check_manual_honor_and_auto_return() -> None:
     assert done == 1 and locked._honored, (done, msg)
 
 
+def check_no_video_easter_egg() -> None:
+    """1.5.1：彩蛋视频（随包 easter.mp4 / QtMultimedia 播放窗）必须已删除。"""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    assert not (root / "app" / "ui" / "easter_video.py").exists()
+    assert not (root / "app" / "assets" / "easter.mp4").exists()
+    for rel in ("app/ui/main_window.py", "app/ui/easter.py"):
+        txt = (root / rel).read_text(encoding="utf-8")
+        assert "easter_video" not in txt and "easter.mp4" not in txt, rel
+        assert "QtMultimedia" not in txt and "QMediaPlayer" not in txt, rel
+    assert "logo_clicked" not in (root / "app" / "ui" / "easter.py").read_text(encoding="utf-8")
+
+
 def check_dock_layout() -> None:
     """外侧停靠：窗口化贴游戏边缘且不覆盖游戏；全屏/无留白转边缘折叠模式。"""
     from app.services import dock
@@ -1214,6 +1228,7 @@ def main() -> int:
     check_first_recommend_pick_rate()
     check_wegame_launch_flow()
     check_manual_honor_and_auto_return()
+    check_no_video_easter_egg()
     check_prepare_champ_select()
     check_dock_layout()
     check_gamepanel_and_playstyles()

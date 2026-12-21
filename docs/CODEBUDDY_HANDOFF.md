@@ -1,13 +1,13 @@
 # Codebuddy 接手说明
 
-最后更新：2026-12-21 · 当前版本：**1.5.0**
+最后更新：2026-12-21 · 当前版本：**1.5.1**
 
 ## 0. 最重要的事
 
 - **项目根目录是 `E:\HaiDouAssistant`**，不是 WorkBuddy 的 space 目录
   （`C:\Users\86130\WorkBuddy\spaces\2026_12_01_14-29-25` 只是会话工作区，不是源码）。
-- 版本号在 `app/core/paths.py` 的 `VERSION`，当前为 `1.5.0`。
-- 项目已建立 git：基线提交 `6bf8e02`，回退标签 `v1.0.105`、`v1.1.0` … `v1.4.0`。改代码前先确认 `git status` 干净；出问题用 `git diff` / `git checkout v1.0.105` 回退。
+- 版本号在 `app/core/paths.py` 的 `VERSION`，当前为 `1.5.1`。
+- 项目已建立 git：基线提交 `6bf8e02`，回退标签 `v1.0.105`、`v1.1.0` … `v1.5.0`。改代码前先确认 `git status` 干净；出问题用 `git diff` / `git checkout v1.0.105` 回退。
 - **不要删除**：
   - `%APPDATA%\HexVect\`：用户设置、战绩、日志、截图。
   - `release/`、`dist/`：给用户的分发包。
@@ -85,6 +85,19 @@ python app/tools/build_dataset.py
   - 重识别 0.4s，balanced/quality 下 InGame 轮询约 100ms。
 - 用一张 2560×1440 的真实三选一截图测试，3 张名字全部识别正确。
 - 回归新增“描述行不能生成候选”断言。
+
+### 1.5.1（已完成）
+
+- 删除彩蛋视频：
+  - 删除 `app/ui/easter_video.py`（QMediaPlayer/QVideoSink 置顶播放窗）与 `app/assets/easter.mp4`；
+  - 删除 `main_window.py::_LogoMark.mouseReleaseEvent`（连点 Logo 5 次弹“别点我了！”并武装视频的整段逻辑），Logo 点击不再有任何隐藏反应；
+  - `easter.py` 移除 `LINES/logo_clicked`，仅保留搜索框文字彩蛋 `search_text`（提莫/海克斯）；
+  - `build_exe.py` 增加排除 `PySide6.QtMultimedia`、`PySide6.QtMultimediaWidgets`，不再打包视频/音频解码组件；
+  - README 彩蛋章节删除“连续点击左侧 Logo 5 次”。
+- 回归新增 `check_no_video_easter_egg`（文件/引用/QtMultimedia/logo_clicked 均不存在），共 39 项。
+- 交付：`release/HexVect_Windows_v1.5.1.zip`（SHA256 `64AE23147D56C53485EE868214D80E3FA7B9BA08676178B7D5542E571F7162A2`）；目录版 `release/HexVect_Windows_1.5.1/HexVect/`，开发态 `dist/HexVect/`。
+- 产物校验：dist 中 `*easter*` 0 个、`*Multimedia*` 0 个；zip 77.7MB（1.5.0 为 88.0MB，去掉视频/多媒体组件后缩小约 10MB）。
+- 回退点：git 标签 `v1.5.0`、`v1.4.0`、`v1.3.1` … `v1.0.105`；对应目录版和 zip 均保留。
 
 ### 1.5.0（已完成）
 
@@ -449,7 +462,7 @@ E:\HaiDouAssistant
 不解析封包、不改客户端文件、不做反作弊对抗。不要删除用户数据目录
 %APPDATA%\HexVect，也不要直接删除 dist/release/_stale_builds。
 
-当前版本 1.5.0，当前任务是：
+当前版本 1.5.1，当前任务是：
 【在这里写你要它做的事】
 
 工作流程：
