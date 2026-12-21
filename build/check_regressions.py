@@ -670,6 +670,39 @@ def check_short_augment_ocr() -> None:
     assert by_name["豪猪"] in read("豪诸", 30, 0.4)
 
 
+def check_prepare_champ_select() -> None:
+    """1.4.0 合并面板：选人候选/推荐/备战席规则与独立选人浮层一致。"""
+    from app.services.dataset import get_dataset
+    from app.ui.overlay.champselect import prepare_champ_select
+
+    ds = get_dataset()
+    by_tier = {}
+    for c in ds.champions:
+        by_tier.setdefault(str(c.get("tier") or "")[:1].upper(), c)
+    ids = [by_tier[t]["id"] for t in ("S", "A", "B", "C", "D") if t in by_tier]
+    my_id = ids[1]  # A 档
+    st = {"champion_id": my_id, "bench": ids, "offer_ids": [], "pick_locked": False}
+    my, bench, rec, is_bench = prepare_champ_select(ds, st)
+    assert my and int(my["id"]) == my_id
+    assert all(int(c["id"]) != my_id for c in bench), "当前英雄不应重复出现在候选"
+    assert rec and str(rec.get("tier"))[:1].upper() == "S", rec
+    assert is_bench is False, "未锁定时点击候选是选英雄，不是备战席换人"
+    _, _, _, is_bench2 = prepare_champ_select(ds, dict(st, pick_locked=True))
+    assert is_bench2 is True
+    # 未选英雄：客户端候选 2~3 个时保留，5 个（备战席）全列
+    st0 = {"champion_id": 0, "bench": ids[:3], "offer_ids": [], "pick_locked": False}
+    my0, bench0, rec0, is_bench0 = prepare_champ_select(ds, st0)
+    assert my0 is None and len(bench0) == 3 and rec0 and is_bench0 is False
+    st5 = {"champion_id": 0, "bench": ids, "offer_ids": [], "pick_locked": False}
+    _, bench5, _, _ = prepare_champ_select(ds, st5)
+    assert len(bench5) == 5, [c["name"] for c in bench5]
+    # offer_ids 优先于 bench 作为卡面候选
+    st_offer = {"champion_id": 0, "bench": [ids[4]], "offer_ids": [ids[0], ids[1]], "pick_locked": False}
+    _, bench_offer, rec_offer, _ = prepare_champ_select(ds, st_offer)
+    assert {int(c["id"]) for c in bench_offer} == {ids[0], ids[1]}, [c["name"] for c in bench_offer]
+    assert rec_offer and int(rec_offer["id"]) == ids[0]
+
+
 def check_dock_layout() -> None:
     """外侧停靠：窗口化贴游戏边缘且不覆盖游戏；全屏/无留白转边缘折叠模式。"""
     from app.services import dock
@@ -1056,6 +1089,7 @@ def main() -> int:
     check_premade_inference()
     check_short_augment_ocr()
     check_first_recommend_pick_rate()
+    check_prepare_champ_select()
     check_dock_layout()
     check_gamepanel_and_playstyles()
     check_bench_tier_colors()

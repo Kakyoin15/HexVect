@@ -7,7 +7,7 @@
 - **项目根目录是 `E:\HaiDouAssistant`**，不是 WorkBuddy 的 space 目录
   （`C:\Users\86130\WorkBuddy\spaces\2026_12_01_14-29-25` 只是会话工作区，不是源码）。
 - 版本号在 `app/core/paths.py` 的 `VERSION`，当前为 `1.4.0`。
-- 项目已建立 git：基线提交 `6bf8e02`，回退标签 `v1.0.105`、`v1.1.0` … `v1.3.1`。改代码前先确认 `git status` 干净；出问题用 `git diff` / `git checkout v1.0.105` 回退。
+- 项目已建立 git：基线提交 `6bf8e02`，回退标签 `v1.0.105`、`v1.1.0` … `v1.4.0`。改代码前先确认 `git status` 干净；出问题用 `git diff` / `git checkout v1.0.105` 回退。
 - **不要删除**：
   - `%APPDATA%\HexVect\`：用户设置、战绩、日志、截图。
   - `release/`、`dist/`：给用户的分发包。
@@ -95,7 +95,9 @@ python app/tools/build_dataset.py
   - 合并后只有一块面板占满外侧槽；实测 296×800：键位/技能、开黑、英雄选择、套路 4 条全部在同一面板，无裁切/无重复当前英雄；切英雄后同步更新。
   - 窄栏 184×900 自动紧凑：技能 2 条、候选隐藏选取列、套路 3 条竖排标签，可读无截断。
 - 套路去掉装备行：`gamepanel._playstyle_row` 删除“X 件装备：…”标签（多套核心装几乎一样，重复占位）；`playstyles` 数据仍保留 itemLinks 供后续。
-- 回归 35 项通过；打包冒烟 v1.4.0。
+- 回归 36 项通过（新增 `check_prepare_champ_select`：当前英雄不重复、S 档推荐、锁定前后 bench/pick 判定、未选英雄 2~3/5 候选、offer_ids 优先）；打包冒烟 v1.4.0。
+- 全屏边缘悬停补测（1.4.0 后补）：模拟全屏 1920×1080 → 初始 edge/hidden+tab；光标到左边缘 `(0,540)` → peek=True，面板显示 `(4,108,380,864)`，tab 隐藏；光标移到游戏内 `(900,540)` 超 1.1s → 收起，game 隐藏，tab 恢复。
+- 交付包校验：`HexVect_Windows_v1.4.0.zip` SHA256 `A9DEB0F1AAAE929FD3DF7479C2F10F6A999159FBEA8FBFCF8F071DCE98FAE003`，与下面交付记录一致（本轮仅补测试/文档，未改产品代码，无需重新打包）。
 - 交付：`release/HexVect_Windows_v1.4.0.zip`（SHA256 `A9DEB0F1AAAE929FD3DF7479C2F10F6A999159FBEA8FBFCF8F071DCE98FAE003`）；目录版 `release/HexVect_Windows_1.4.0/HexVect/`，开发态 `dist/HexVect/`。
 - 回退点：git 标签 `v1.3.1`、`v1.3.0`、`v1.2.1` … `v1.0.105`；对应目录版和 zip 均保留。
 
