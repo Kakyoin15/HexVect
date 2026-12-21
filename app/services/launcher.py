@@ -113,6 +113,21 @@ def detect() -> List[Tuple[str, str]]:
     return result
 
 
+def lol_root_for(path: str) -> str:
+    """从某个 LOL/WeGame 启动器 exe 反推英雄联盟安装根目录（含 LeagueClient/Launcher/TCLS 的那层）。"""
+    try:
+        p = Path(path).resolve()
+    except OSError:
+        p = Path(path)
+    for cand in (p.parent, p.parent.parent, p.parent.parent.parent):
+        try:
+            if any((cand / name).is_dir() for name in ("LeagueClient", "TCLS", "Launcher", "WeGameLauncher")):
+                return str(cand)
+        except OSError:
+            continue
+    return str(p.parent)
+
+
 def _process_running(names) -> bool:
     try:
         import psutil
@@ -124,6 +139,66 @@ def _process_running(names) -> bool:
     except Exception:  # noqa: BLE001
         pass
     return False
+
+
+def _wait_process(names, timeout: float = 8.0) -> bool:
+    """等 WeGame 主进程真正起来再让它拉起游戏，最多等 timeout 秒。"""
+    deadline = time.monotonic() + max(0.2, float(timeout))
+    while time.monotonic() < deadline:
+        if _process_running(names):
+            return True
+        time.sleep(0.25)
+    return _process_running(names)
+
+
+def find_wegame_launcher() -> str:
+    """英雄联盟 WeGame 版启动器：<LOL目录>\\WeGameLauncher\\launcher.exe。
+
+    这个 launcher 在 WeGame 已运行时会把启动命令发给 WeGame（由 WeGame 拉起游戏），
+    不会绕过 WeGame 去直接启动纯净客户端。开始菜单的“英雄联盟WeGame版”快捷方式指向它。
+    """
+    try:
+        import psutil
+
+        for proc in psutil.process_iter(["name", "exe"]):
+            name = (proc.info.get("name") or "").lower()
+            exe = proc.info.get("exe") or ""
+            if name == "launcher.exe" and "wegamelauncher" in exe.lower() and _exists(exe):
+                return exe
+    except Exception:  # noqa: BLE001
+        pass
+    roots: List[str] = []
+    lol = find_lol_client()
+    if lol:
+        roots.append(lol_root_for(lol))
+    for label, path in _from_registry():
+        low = (label + path).lower()
+        if "wegame" in low or "英雄联盟" in label or "league of legends" in low:
+            roots.append(lol_root_for(path))
+    for letter in string.ascii_uppercase:
+        drive = letter + ":\\"
+        if not os.path.isdir(drive):
+            continue
+        roots += [
+            os.path.join(drive, "WeGameApps", "英雄联盟"),
+            os.path.join(drive, "WeGameApps", "League of Legends"),
+            os.path.join(drive, "英雄联盟"),
+            os.path.join(drive, "腾讯游戏", "英雄联盟"),
+            os.path.join(drive, "Program Files", "腾讯游戏", "英雄联盟"),
+        ]
+    seen = set()
+    for root in roots:
+        try:
+            key = os.path.normcase(os.path.abspath(root))
+        except OSError:
+            continue
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        p = os.path.join(root, "WeGameLauncher", "launcher.exe")
+        if _exists(p):
+            return p
+    return ""
 
 
 def find_wegame() -> str:
@@ -201,39 +276,78 @@ def launch(path: str, args: Optional[List[str]] = None) -> Tuple[bool, str]:
             return False, str(exc)
 
 
-def launch_smart(mode: str = "auto", saved: str = "") -> Tuple[bool, str, str]:
-    r"""不弹检测框、不扫整盘注册表：按用户选择快速启动。
+def _saved_is_wegame(path: str) -> bool:
+    """只把 WeGame 平台本体/WeGameLauncher 识别为 WeGame 路径。
 
-    mode=wegame: WeGame 没运行先拉 WeGame；已在运行则直接拉 LOL 客户端。
-    mode=client: 跳过 WeGame，直接拉 Launcher\Client.exe。
+    注意不能简单判断 'wegame' in path：纯净客户端装在
+    D:\\WeGameApps\\英雄联盟\\Launcher\\Client.exe 时路径里也带 WeGameApps，
+    误判会导致“自动/纯客户端”忽略已保存的纯净路径。
+    """
+    low = (path or "").replace("/", "\\").lower()
+    name = os.path.basename(low)
+    if name in ("wegame.exe", "wegameclient.exe", "webox.exe"):
+        return True
+    if "\\wegamelauncher\\" in low:
+        return True
+    if name == "launcher.exe" and "\\wegame\\" in low:
+        return True
+    return False
+
+
+def launch_smart(mode: str = "auto", saved: str = "") -> Tuple[bool, str, str]:
+    r"""按用户选择启动。
+
+    mode=auto/client：默认纯净客户端（Launcher\Client.exe）；auto 不再沿用上次保存的
+        WeGame 路径，保证“自动”就是纯净版。
+    mode=wegame：
+        1) WeGame 已运行 → 调用 <LOL目录>\WeGameLauncher\launcher.exe，让 WeGame 自己拉起游戏；
+        2) WeGame 未运行 → 先启动 WeGame（/StartFor=26），等主进程起来后再调 WeGameLauncher；
+        3) 找不到 WeGameLauncher 时才退回打开 WeGame 的 LOL 页；
+        4) WeGame 模式绝不回退到纯净客户端，避免“勾了 WeGame 却绕过 WeGame”。
     """
     mode = (mode or "auto").lower()
-    if saved and _exists(saved):
-        low = saved.lower()
-        saved_is_wegame = ("wegame" in low) or low.endswith("webox.exe")
-        # WeGame 模式下不能直接复用“上次的纯净客户端路径”，否则会绕过 WeGame
-        use_saved = mode == "auto" or (mode == "client" and not saved_is_wegame) or (
-            mode == "wegame" and saved_is_wegame
-        )
-        if use_saved and mode != "wegame":
-            return (*launch(saved), saved)
+    saved_ok = bool(saved and _exists(saved))
+    saved_is_wg = _saved_is_wegame(saved) if saved_ok else False
     lol = find_lol_client()
-    if mode == "client":
-        if not lol:
-            return False, r"未找到 Launcher\Client.exe", ""
-        return (*launch(lol), lol)
-    if mode == "wegame":
-        wg = find_wegame()
-        if wg:
-            # 让 WeGame 自己打开 LOL 页；由 WeGame 的启动按钮拉起游戏，避免走纯净客户端。
-            return (*launch(wg, ["/StartFor=26"]), wg)
+
+    if mode != "wegame":
+        # 纯客户端 / 自动：优先沿用用户保存的纯净路径，其次找 Launcher\Client.exe
+        if saved_ok and not saved_is_wg:
+            return (*launch(saved), saved)
         if lol:
             return (*launch(lol), lol)
-        return False, "未找到 WeGame 或英雄联盟客户端", ""
-    # auto：直接拉 LOL 客户端，避免每次启动都枚举进程导致卡顿
-    if lol:
-        return (*launch(lol), lol)
+        if mode == "client":
+            return False, r"未找到 Launcher\Client.exe", ""
+        # auto 连纯净客户端都没有时才退回 WeGame，避免完全启动不了
+        mode = "wegame"
+
     wg = find_wegame()
+    wgl = find_wegame_launcher()
+    running = _process_running(("wegame.exe", "wegameclient.exe"))
+
+    if running:
+        # WeGame 已启动：用 WeGameLauncher 把启动命令发给 WeGame，由 WeGame 拉起游戏
+        if wgl:
+            ok, msg = launch(wgl)
+            return ok, ("已通过 WeGame 启动游戏" if ok else f"WeGame 启动器调用失败：{msg}"), wgl
+        if wg:
+            ok, msg = launch(wg, ["/StartFor=26"])
+            return ok, ("已请求 WeGame 打开英雄联盟页面，请在 WeGame 内点启动" if ok else msg), wg
+        return False, "WeGame 正在运行，但未找到英雄联盟 WeGame 启动器", ""
+
+    # WeGame 未启动：先启动 WeGame
     if wg:
-        return (*launch(wg), wg)
-    return False, "未找到客户端", ""
+        ok, msg = launch(wg, ["/StartFor=26"])
+        if not ok:
+            return False, f"启动 WeGame 失败：{msg}", ""
+        _wait_process(("wegame.exe", "wegameclient.exe"), 8.0)
+        if wgl:
+            ok2, msg2 = launch(wgl)
+            if ok2:
+                return True, "WeGame 未运行，已先启动 WeGame 并通过 WeGame 启动游戏", wgl
+            return True, f"WeGame 已启动，但自动拉起游戏失败：{msg2}", wg
+        return True, "WeGame 未运行，已打开 WeGame 的 LOL 页；请点击 WeGame 里的启动按钮", wg
+    if wgl:
+        ok, msg = launch(wgl)
+        return ok, ("已通过 WeGame 启动器启动" if ok else msg), wgl
+    return False, "未找到 WeGame 或英雄联盟 WeGame 启动器（不会回退到纯净客户端）", ""

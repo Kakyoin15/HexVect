@@ -25,18 +25,18 @@ class AugmentCard(QWidget):
         self.index = 0
         self.primary = False
         self.reroll = False
-        self.setMinimumHeight(122)
+        self.setMinimumHeight(136)
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(12, 10, 12, 10)
-        lay.setSpacing(4)
+        lay.setContentsMargins(14, 11, 14, 11)
+        lay.setSpacing(5)
 
         top = QHBoxLayout()
         top.setSpacing(6)
-        self.rank = Label("①", 11, 700, T().accent)
+        self.rank = Label("①", 12, 700, T().accent)
         top.addWidget(self.rank)
-        self.tier = Chip("S", "#E7B04A", "rgba(231,176,74,0.14)", size=9)
+        self.tier = Chip("S", "#E7B04A", "rgba(231,176,74,0.14)", size=10)
         top.addWidget(self.tier)
-        self.rarity = Chip("棱彩", "#C084FC", "rgba(192,132,252,0.12)", size=9)
+        self.rarity = Chip("棱彩", "#C084FC", "rgba(192,132,252,0.12)", size=10)
         top.addWidget(self.rarity)
         top.addStretch(1)
         self.flag = Chip("推荐首选", "#E7B04A", "rgba(231,176,74,0.18)", size=10)
@@ -44,10 +44,10 @@ class AugmentCard(QWidget):
         lay.addLayout(top)
 
         name_row = QHBoxLayout()
-        name_row.setSpacing(7)
-        self.icon = AugIcon(30)
+        name_row.setSpacing(8)
+        self.icon = AugIcon(34)
         name_row.addWidget(self.icon, 0, Qt.AlignmentFlag.AlignVCenter)
-        self.name = Label("-", 17, 700, T().text)
+        self.name = Label("-", 18, 700, T().text)
         self.name.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         name_row.addWidget(self.name, 1)
         lay.addLayout(name_row)
@@ -56,13 +56,13 @@ class AugmentCard(QWidget):
         lay.addWidget(self.metrics)
 
         note_row = QHBoxLayout()
-        note_row.setSpacing(4)
-        self.combo_icon = AugIcon(18)
+        note_row.setSpacing(5)
+        self.combo_icon = AugIcon(20)
         self.combo_icon.hide()
         note_row.addWidget(self.combo_icon)
         self.note = Label("", 10, 400, T().text3)
         self.note.setWordWrap(True)
-        self.note.setMinimumHeight(30)
+        self.note.setMinimumHeight(32)
         self.note.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         note_row.addWidget(self.note, 1)
         lay.addLayout(note_row)
@@ -135,17 +135,17 @@ class AugmentCard(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         r = QRectF(0.5, 0.5, self.width() - 1, self.height() - 1)
-        bg = QColor(255, 255, 255, 8) if t.is_dark else QColor(16, 24, 40, 6)
-        border = QColor(255, 255, 255, 26) if t.is_dark else QColor(16, 24, 40, 22)
+        bg = QColor(255, 255, 255, 11) if t.is_dark else QColor(16, 24, 40, 8)
+        border = QColor(255, 255, 255, 34) if t.is_dark else QColor(16, 24, 40, 26)
         if self.primary:
             bg = QColor("#E7B04A")
             bg.setAlpha(26)
             border = QColor("#E7B04A")
         elif self.reroll:
-            border = QColor(224, 145, 60, 120)
+            border = QColor(224, 145, 60, 130)
         p.setBrush(bg)
-        p.setPen(QPen(border, 2.2 if self.primary else 1))
-        p.drawRoundedRect(r, 11, 11)
+        p.setPen(QPen(border, 2.4 if self.primary else 1.2))
+        p.drawRoundedRect(r, 12, 12)
         if self.primary:
             accent = QColor(t.accent)
             p.setBrush(accent)
@@ -165,11 +165,11 @@ class AugmentOverlay(OverlayWindow):
         self.animate_show = False
         self.setWindowTitle("hda-augments")
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(14, 10, 14, 12)
-        lay.setSpacing(8)
+        lay.setContentsMargins(18, 12, 18, 15)
+        lay.setSpacing(9)
         head = QHBoxLayout()
         head.setSpacing(8)
-        self.title = Label("海克斯推荐", 11, 700, T().text)
+        self.title = Label("海克斯推荐", 12, 700, T().text)
         head.addWidget(self.title)
         self.sub = Label("", 9, 400, T().text3)
         head.addWidget(self.sub)
@@ -180,7 +180,7 @@ class AugmentOverlay(OverlayWindow):
         lay.addLayout(head)
 
         row = QHBoxLayout()
-        row.setSpacing(8)
+        row.setSpacing(10)
         self.row = row
         self.cards: List[AugmentCard] = []
         from ..icons import get_icons
@@ -219,7 +219,7 @@ class AugmentOverlay(OverlayWindow):
         narrow = bool(new and new[2] < 640)
         self.row.setDirection(QBoxLayout.Direction.TopToBottom if narrow else QBoxLayout.Direction.LeftToRight)
         for c in self.cards:
-            c.setMinimumHeight(96 if narrow else 122)
+            c.setMinimumHeight(104 if narrow else 136)
         # 竖排时卡片贴 top，不把 800 高的侧栏均分成三个巨型空卡
         if self.layout() is not None:
             self.layout().setStretch(1, 0 if narrow else 1)
@@ -264,7 +264,7 @@ class AugmentOverlay(OverlayWindow):
             else:
                 card.hide()
 
-        self.fit_content(0.4, min_h=120)
+        self.fit_content(0.42, min_h=150)
         self.reposition()
 
     def show_overlay(self) -> None:
@@ -273,8 +273,8 @@ class AugmentOverlay(OverlayWindow):
 
     def anchor_to_region(self) -> None:
         reg = self.session.region("augments")
-        # 固定贴在三张卡下方，不跟着标题区域走（否则会盖住卡面）
-        self.anchor(reg.x + 0.03, 0.80, max(0.3, reg.w - 0.03), 0.0)
+        # 固定在游戏内三张卡下方（恢复正常游戏内定位，不再停靠到客户端右侧）
+        self.anchor(reg.x + 0.01, 0.80, max(0.3, reg.w - 0.02), 0.0)
 
     def _record(self, aid: int) -> None:
         self.session.record_pick(aid)

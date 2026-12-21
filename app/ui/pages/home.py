@@ -183,7 +183,7 @@ class HomePage(QWidget):
         self.launch_mode.addItem("自动", "auto")
         self.launch_mode.setFixedHeight(34)
         self.launch_mode.setFixedWidth(108)
-        self.launch_mode.setToolTip("选择首页启动方式；WeGame 版会先检查 WeGame 是否运行")
+        self.launch_mode.setToolTip("WeGame 版：WeGame 没开先启动它，再由 WeGame 拉起游戏；自动：默认纯净客户端")
         self.launch_mode.setCurrentIndex(max(0, ["client", "wegame", "auto"].index(
             getattr(self.s, "client_launch_mode", "auto")) if getattr(self.s, "client_launch_mode", "auto") in ("client", "wegame", "auto") else 2))
         self.launch_mode.currentIndexChanged.connect(self._on_launch_mode)
@@ -240,17 +240,22 @@ class HomePage(QWidget):
             path = chosen
             ok, msg = launcher.launch(path)
         if path:
-            self.s.client_path = path
+            # 激活的是 WeGame/WeGameLauncher 时不覆盖上一次的纯净客户端路径，
+            # 这样“自动/纯客户端”以后仍能直接启动纯净版；安装目录统一指向 LOL 根目录。
+            if not launcher._saved_is_wegame(path):
+                self.s.client_path = path
             from pathlib import Path as _P
 
-            self.s.lcu.install_dir = str(_P(path).parent)
+            root = launcher.lol_root_for(path)
+            if root and any((_P(root) / n).is_dir() for n in ("LeagueClient", "Launcher", "TCLS", "WeGameLauncher")):
+                self.s.lcu.install_dir = root
             self.s.save()
         if ok and mode == "wegame":
-            toast("已打开 WeGame 的 LOL 页，请点击 WeGame 里的启动按钮", 3600)
+            toast(msg or "已通过 WeGame 启动游戏", 4200)
         else:
             toast("已启动游戏客户端" if ok else f"启动失败：{msg}")
         if ok:
-            self.session.log.emit("info", f"已请求启动客户端：{path}")
+            self.session.log.emit("info", f"已请求启动客户端：{path}（{msg}）")
 
     def _skip_stats(self) -> None:
         c = self.session.client

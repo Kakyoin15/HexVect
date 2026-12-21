@@ -220,7 +220,7 @@ class SettingsPage(QWidget):
         launch_seg = Segmented(["自动", "WeGame", "纯客户端"],
                                {"auto": 0, "wegame": 1, "client": 2}.get(self.s.client_launch_mode, 0))
         launch_seg.changed.connect(lambda i: self._set_launch_mode(["auto", "wegame", "client"][i]))
-        sec.box.addWidget(SettingRow("启动方式", "WeGame：打开 WeGame 的 LOL 页，由 WeGame 启动；纯客户端：直接启动 Launcher\\Client.exe", launch_seg))
+        sec.box.addWidget(SettingRow("启动方式", "WeGame：没开先启动 WeGame，再由 WeGame 拉起游戏；纯客户端：直接启动 Launcher\\Client.exe；自动：默认纯净客户端", launch_seg))
 
         path_row = QHBoxLayout()
         path_edit = QLineEdit(self.s.lcu.install_dir)

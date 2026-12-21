@@ -1,6 +1,7 @@
 """浮层管理器：根据对局阶段与设置决定显示哪些浮层，并负责预览与截图。"""
 from __future__ import annotations
 
+import threading
 import time
 import traceback
 from typing import Any, Dict, List, Optional
@@ -60,6 +61,10 @@ class PostGameOverlay(OverlayWindow):
 
     def __init__(self, settings: Settings, session: GameSession) -> None:
         super().__init__(settings, session, "post")
+        self._honor_thread: Optional[threading.Thread] = None
+        self._honor_result: Dict[str, Any] = {}
+        self._honor_ok = False
+        self._info_owned = False
         lay = QVBoxLayout(self)
         lay.setContentsMargins(14, 10, 14, 12)
         lay.setSpacing(6)
@@ -101,12 +106,24 @@ class PostGameOverlay(OverlayWindow):
 
     def refresh_honor_state(self) -> None:
         """自动点赞成功后，已经打开的结算浮层也要同步成“已点赞”。"""
-        if getattr(self.session, "honored", False):
+        if self._honor_thread is not None and self._honor_thread.is_alive():
+            self.honor_btn.setText("点赞中…")
+            self.honor_btn.setEnabled(False)
+            return
+        if self._honor_ok or getattr(self.session, "honored", False):
             self.honor_btn.setText("已点赞")
             self.honor_btn.setEnabled(False)
         else:
             self.honor_btn.setText("点赞队友")
             self.honor_btn.setEnabled(True)
+
+    def reset_message(self) -> None:
+        """结算浮层隐藏后，下一局重新允许 HUD 写默认说明。"""
+        self._info_owned = False
+        self._honor_ok = False
+        self._honor_thread = None
+        self._honor_result = {}
+        self.info.setText("点赞可以提升队友评价；「再来一局」会回到房间。")
 
     def _honor(self) -> None:
         if not self.session.client:
@@ -114,22 +131,62 @@ class PostGameOverlay(OverlayWindow):
             return
         if not self.honor_btn.isEnabled():
             return
+        if self._honor_thread is not None and self._honor_thread.is_alive():
+            return
+        # 手动点赞：取消自动返回房间，避免“点完赞被切走/按钮像没反应”。
+        try:
+            self.session.begin_manual_honor()
+        except Exception:  # noqa: BLE001
+            pass
+        self._info_owned = True
+        self._honor_ok = False
         self.honor_btn.setEnabled(False)
         self.honor_btn.setText("点赞中…")
         self.info.setText("正在向客户端提交点赞…")
         QApplication.processEvents()
+        result: Dict[str, Any] = {}
+        self._honor_result = result
+
+        def work() -> None:
+            try:
+                # 网络请求放到后台线程，UI 保持可响应；结算加载慢时最多等 2.5s。
+                result["v"] = self.session.honor_teammates(wait=2.5)
+            except Exception as exc:  # noqa: BLE001
+                result["v"] = (0, f"点赞失败：{exc}")
+
+        th = threading.Thread(target=work, name="HaiDouHonor", daemon=True)
+        self._honor_thread = th
+        th.start()
+        QTimer.singleShot(80, self._poll_honor)
+
+    def _poll_honor(self) -> None:
+        th = self._honor_thread
+        if th is not None and th.is_alive():
+            QTimer.singleShot(80, self._poll_honor)
+            return
+        if th is not None:
+            try:
+                th.join(0.05)
+            except Exception:  # noqa: BLE001
+                pass
+        res = self._honor_result or {}
+        if "v" not in res:
+            # 线程刚结束但结果还没写回时再等一帧
+            QTimer.singleShot(60, self._poll_honor)
+            return
+        self._honor_thread = None
         try:
-            # 结算刚出现时 ballot 还没加载完，等 2.5 秒再下结论；
-            # 以前只读一次，刚好撞上加载就会提示“没有可点赞的队友”。
-            n, msg = self.session.honor_teammates(wait=2.5)
-        except Exception as exc:  # noqa: BLE001
-            n, msg = 0, f"点赞失败：{exc}"
-        self.info.setText(msg)
-        toast(msg)
+            n, msg = res.get("v") or (0, "点赞失败")
+        except Exception:  # noqa: BLE001
+            n, msg = 0, "点赞失败"
+        self.info.setText(str(msg))
+        toast(str(msg))
         if n or getattr(self.session, "honored", False):
+            self._honor_ok = True
             self.honor_btn.setText("已点赞")
             self.honor_btn.setEnabled(False)
         else:
+            self._honor_ok = False
             self.honor_btn.setText("点赞队友")
             self.honor_btn.setEnabled(True)
 
@@ -138,6 +195,10 @@ class PostGameOverlay(OverlayWindow):
         if not c:
             toast("未连接客户端")
             return
+        try:
+            self.session.cancel_auto_play_again()
+        except Exception:  # noqa: BLE001
+            pass
         ok, _ = c.play_again()
         toast("已返回房间" if ok else "操作失败")
 
@@ -431,8 +492,7 @@ class HudManager(QObject):
                 active.append(("champ", self.champ))
             if plan.game:
                 active.append(("game", self.game))
-            if plan.augments:
-                active.append(("aug", self.aug))
+            # 海克斯浮层恢复在游戏内三张卡下方（不再停靠到客户端右侧/边缘）
             if plan.shop:
                 active.append(("shop", self.shop))
             if plan.post:
@@ -455,6 +515,7 @@ class HudManager(QObject):
             self._hide(self._champ)
         if not plan.post and self._post is not None:
             self._hide(self._post)
+            self._post.reset_message()
         if not plan.game and self._game is not None:
             self._hide(self._game)
         if self._hints is not None:
@@ -503,6 +564,7 @@ class HudManager(QObject):
 
         if plan.augments:
             try:
+                self.aug.clear_dock()
                 champ = self.ds.champ(st.get("champion_id") or 0)
                 state = PickState(
                     champion_id=st.get("champion_id") or None,
@@ -543,7 +605,8 @@ class HudManager(QObject):
 
         if plan.post:
             try:
-                self.post.info.setText("点赞可以提升队友评价；「再来一局」会回到房间。")
+                if not getattr(self.post, "_info_owned", False):
+                    self.post.info.setText("点赞可以提升队友评价；「再来一局」会回到房间。")
                 self.post.refresh_honor_state()
                 self.post.anchor_bottom()
                 self._show(self.post)
@@ -657,8 +720,10 @@ class HudManager(QObject):
 
     def _show(self, ov: OverlayWindow) -> None:
         # 全屏/无留白边缘模式下，常驻面板先折叠；只有鼠标移到左边缘或
-        # 强制弹出的海克斯/赛后浮层才显示，避免挡住游戏文字和图片。
-        if self._dock_mode == "edge" and not (self._fs_peek or ov.name in self._fs_force_names):
+        # 强制弹出的赛后浮层才显示，避免挡住游戏文字和图片。
+        # 海克斯浮层例外：它恢复贴在游戏内三张卡下方，不走外侧停靠/边缘折叠。
+        if (self._dock_mode == "edge" and ov is not self._aug
+                and not (self._fs_peek or ov.name in self._fs_force_names)):
             return
         self._show_raw(ov)
 

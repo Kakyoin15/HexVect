@@ -1,12 +1,12 @@
 # Codebuddy 接手说明
 
-最后更新：2026-12-20 · 当前版本：**1.4.0**
+最后更新：2026-12-21 · 当前版本：**1.5.0**
 
 ## 0. 最重要的事
 
 - **项目根目录是 `E:\HaiDouAssistant`**，不是 WorkBuddy 的 space 目录
   （`C:\Users\86130\WorkBuddy\spaces\2026_12_01_14-29-25` 只是会话工作区，不是源码）。
-- 版本号在 `app/core/paths.py` 的 `VERSION`，当前为 `1.4.0`。
+- 版本号在 `app/core/paths.py` 的 `VERSION`，当前为 `1.5.0`。
 - 项目已建立 git：基线提交 `6bf8e02`，回退标签 `v1.0.105`、`v1.1.0` … `v1.4.0`。改代码前先确认 `git status` 干净；出问题用 `git diff` / `git checkout v1.0.105` 回退。
 - **不要删除**：
   - `%APPDATA%\HexVect\`：用户设置、战绩、日志、截图。
@@ -85,6 +85,28 @@ python app/tools/build_dataset.py
   - 重识别 0.4s，balanced/quality 下 InGame 轮询约 100ms。
 - 用一张 2560×1440 的真实三选一截图测试，3 张名字全部识别正确。
 - 回归新增“描述行不能生成候选”断言。
+
+### 1.5.0（已完成）
+
+- WeGame 启动修复（`launcher.py` / `home.py` / `settings.py`）：
+  - 本机实测结构：`D:\WeGameApps\英雄联盟\Launcher\Client.exe`=LOL 登录程序（当前“纯净版”入口）；`D:\WeGameApps\英雄联盟\WeGameLauncher\launcher.exe`=“英雄联盟WeGame版”快捷方式目标，日志确认 WeGame 已运行时会把 launch cmd 发给 WeGame、WeGame 未运行时会处理 WeGame/TCLS。
+  - 新增 `find_wegame_launcher()`、`lol_root_for()`、`_wait_process()`；`_saved_is_wegame()` 只认 WeGame 平台/WeGameLauncher，不再把 `D:\WeGameApps\...\Launcher\Client.exe` 误判为 WeGame（原实现 `'wegame' in path` 会误判）。
+  - `launch_smart`：auto/client 默认纯净；auto 忽略保存的 WeGame 路径；wegame 已运行→只调 `WeGameLauncher\launcher.exe`；未运行→先 `wegame.exe /StartFor=26`（WinError 740 时走 `os.startfile` UAC）→ `_wait_process` → 再调 `WeGameLauncher`；WeGameLauncher 缺失时打开 WeGame LOL 页；两者都没有则失败，不回退纯净版。
+  - `home._launch_client`：WeGame 激活不再覆盖 `client_path`；`lcu.install_dir` 仅当 LOL 根目录含 LeagueClient/Launcher/TCLS/WeGameLauncher 时才写入；提示文案改为实际启动方式。
+  - 本机探测：`find_lol_client()=D:\WeGameApps\英雄联盟\Launcher\Client.exe`，`find_wegame_launcher()=D:\WeGameApps\英雄联盟\WeGameLauncher\launcher.exe`，`find_wegame()=D:\WEGAME\wegame.exe`。
+  - 工具会话在沙箱内无 UAC，无法真实点击 UAC 启动 WeGame 实测整条链路；靠 WeGameLauncher 字符串/日志与本机路径探测验证。
+- 结算点赞修复（`session.py` / `hud.py`）：
+  - 根因：手动 `_honor` 在 UI 线程同步 `honor_teammates(wait=2.5)` 卡死界面；默认 automation 自动点赞成功后 650ms 自动 `_play_again`；且 HUD 每次状态刷新都会把 post.info/按钮文字重置。
+  - `GameSession` 新增 `_honor_lock`、`_manual_honor`、`_auto_play_again_cancelled`；`honor_teammates` 改为带锁包装（兼容 SimpleNamespace 回归对象）；新增 `begin_manual_honor/cancel_auto_play_again`；`_maybe_honor` 手动后退出；自动返回延迟 650→1500ms；`_play_again` 检查取消标记；`honor_teammates` 未点过时立即返回“本局已经点过赞了”。
+  - `PostGameOverlay`：`_honor` 用后台线程执行，`_poll_honor`（80ms）回主线程更新 UI；`_honor_ok/_info_owned` 防止刷新覆盖；`refresh_honor_state` 在“点赞中/已点赞”期间不改按钮；`reset_message` 隐藏时重置；`_again` 取消自动返回。
+  - 实测：点击 0.006s 返回、按钮“点赞中…”禁用→完成后“已点赞”且 info 为“已点赞 1 位队友”；点击或刷新不触发 `play_again`；回归 `check_manual_honor_and_auto_return`。
+- 海克斯浮层恢复游戏内定位 + 美化（`hud.py` / `augments.py`）：
+  - `HudManager.on_state` 的 active docking 去掉 `aug`；`_show` 在 edge 模式放行 `self._aug`；aug 分支先 `clear_dock()` 再 `anchor_to_region()`，恢复贴在游戏内三张卡下方；选人合并面板仍在外侧左侧。
+  - `AugmentCard`：最小高 122→136、内边距 14/11、图标 30→34、名称 17→18、tier/rarity/rank 字号加大、边框 alpha/圆角/主推荐描边加强；`AugmentOverlay` margin/间距/标题加大，`fit_content(0.42,min_h=150)`，`anchor_to_region` 改为 `reg.x+0.01 / w=reg.w-0.02` 贴齐三卡区域。
+  - 实测 1024×192 浮层：三卡横向、主推荐金框、文字不裁切，截图 `build/aug_normal_new.png`、`build/aug_normal_ingame.png`。
+- 回归 38 项通过（新增 `check_wegame_launch_flow`、`check_manual_honor_and_auto_return`）。
+- 交付：`release/HexVect_Windows_v1.5.0.zip`（SHA256 `B9FCF493FA8ED32DBF9D35FCC7834FA354368650A82E6FC9A0EBCEF63F87E978`）；目录版 `release/HexVect_Windows_1.5.0/HexVect/`，开发态 `dist/HexVect/`。
+- 回退点：git 标签 `v1.4.0`、`v1.3.1`、`v1.3.0` … `v1.0.105`；对应目录版和 zip 均保留。
 
 ### 1.4.0（已完成）
 
@@ -427,7 +449,7 @@ E:\HaiDouAssistant
 不解析封包、不改客户端文件、不做反作弊对抗。不要删除用户数据目录
 %APPDATA%\HexVect，也不要直接删除 dist/release/_stale_builds。
 
-当前版本 1.4.0，当前任务是：
+当前版本 1.5.0，当前任务是：
 【在这里写你要它做的事】
 
 工作流程：

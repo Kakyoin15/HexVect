@@ -140,6 +140,11 @@ class GameSession(QObject):
         self._honor_game_id = 0
         self._honor_gid_next = 0.0
         self._honor_gave_up = False
+        # 手动点赞与自动点赞共用同一套 LCU 接口：加锁串行，避免两边同时 POST；
+        # 用户点了“点赞队友”后取消自动返回房间，并且自动流程不再插手。
+        self._honor_lock = threading.Lock()
+        self._manual_honor = False
+        self._auto_play_again_cancelled = False
         self._title_map: Dict[str, int] = {}
         self._name_map: Dict[str, int] = {}
         for c in self.ds.champions:
@@ -475,6 +480,8 @@ class GameSession(QObject):
                 self._honor_game_id = 0
                 self._honor_gid_next = 0.0
                 self._honor_gave_up = False
+                self._manual_honor = False
+                self._auto_play_again_cancelled = False
                 self.st.pending_pick = []
                 self._pending_until = 0.0
                 self.st.picked = []
@@ -498,6 +505,8 @@ class GameSession(QObject):
                 self._honor_game_id = 0
                 self._honor_gid_next = 0.0
                 self._honor_gave_up = False
+                self._manual_honor = False
+                self._auto_play_again_cancelled = False
         else:
             self.st.phase = phase
 
@@ -704,7 +713,25 @@ class GameSession(QObject):
         国服 ballot 用 eligibleAllies，且 honor-player 必须带 gameId；
         结算刚出现时 ballot 可能还是空壳（gameId=0、没有 eligibleAllies），
         所以这里允许短等待，并对“客户端点赞服务未就绪”做一次重试。
+        手动按钮和自动点赞可能并发，用锁串行，避免同一玩家重复 POST。
         """
+        lock = getattr(self, "_honor_lock", None)
+        if lock is None:
+            return GameSession._honor_teammates_impl(self, max_votes, strategy, wait)
+        with lock:
+            return GameSession._honor_teammates_impl(self, max_votes, strategy, wait)
+
+    def begin_manual_honor(self) -> None:
+        """用户点了“点赞队友”：取消自动返回房间，并让自动点赞流程退出。"""
+        self._manual_honor = True
+        self._auto_play_again_cancelled = True
+        self._honor_try_at = 0.0
+
+    def cancel_auto_play_again(self) -> None:
+        self._auto_play_again_cancelled = True
+
+    def _honor_teammates_impl(self, max_votes: int = 0, strategy: str = "teammate",
+                              wait: float = 0.0) -> tuple[int, str]:
         if not self.client:
             return 0, "未连接客户端"
 
@@ -721,6 +748,10 @@ class GameSession(QObject):
             already = lcu.honor_honored_ids(ballot)
             players = [p for p in raw_players if str(p.get("summonerId")) not in already]
             game_id = int(ballot.get("gameId") or 0) or self._resolve_game_id()
+            if not players and already:
+                # 自动点赞/玩家已经点过：直接返回，不要空等 2.5 秒让按钮像卡死
+                self._honored = True
+                return 0, "本局已经点过赞了"
             # 结算刚打开时 gameId 经常还是 0；不要再因此空等/直接放弃。
             # 有候选且票数>0 就先提交，honor-player 内部会在 gameId=0 时省略该字段，
             # 由客户端按当前 ballot 兜底。
@@ -815,7 +846,8 @@ class GameSession(QObject):
 
     def _maybe_honor(self) -> None:
         a = self.s.automation
-        if not self.client or not a.enabled or not a.auto_honor or self._honored or self._honor_gave_up:
+        if (not self.client or not a.enabled or not a.auto_honor or self._honored
+                or self._honor_gave_up or getattr(self, "_manual_honor", False)):
             return
         now = time.monotonic()
         if now < self._honor_ready_at or now < self._honor_try_at:
@@ -827,10 +859,10 @@ class GameSession(QObject):
         )
         if done:
             self.toast.emit(msg)
-            if a.auto_play_again:
-                # 先让客户端把点赞落盘，再返回房间；否则少数机器会出现
-                # “接口返回成功，但结算界面还没显示点赞就被切走”。
-                QTimer.singleShot(650, self._play_again)
+            if a.auto_play_again and not getattr(self, "_auto_play_again_cancelled", False):
+                # 先让客户端把点赞落盘并让玩家看清“已点赞”，再返回房间；
+                # 手动点“点赞队友”后本定时器会被 _auto_play_again_cancelled 取消。
+                QTimer.singleShot(1500, self._play_again)
             return
         if self._honored:
             return
@@ -854,7 +886,10 @@ class GameSession(QObject):
     def _play_again(self) -> None:
         if not self.client or self._played_again:
             return
-        # 650ms 延迟期间用户可能已经手动返回房间/开始下一局，避免误触。
+        if getattr(self, "_auto_play_again_cancelled", False):
+            # 用户已经手动点过“点赞队友”，不要再自动切回房间
+            return
+        # 延迟期间用户可能已经手动返回房间/开始下一局，避免误触。
         if self.st.phase not in ("EndOfGame", "PreEndOfGame", "WaitingForStats"):
             return
         ok, _ = self.client.play_again()

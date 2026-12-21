@@ -703,6 +703,129 @@ def check_prepare_champ_select() -> None:
     assert rec_offer and int(rec_offer["id"]) == ids[0]
 
 
+def check_wegame_launch_flow() -> None:
+    """启动方式：auto/纯客户端默认纯净版；WeGame 模式没开先启动 WeGame，
+    已运行则用 WeGameLauncher 让 WeGame 拉起游戏，绝不回退纯净客户端。"""
+    import tempfile
+    from pathlib import Path
+    from app.services import launcher
+
+    names = ("launch", "find_wegame", "find_wegame_launcher", "find_lol_client", "_process_running", "_wait_process")
+    orig = {k: getattr(launcher, k) for k in names}
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        pure = str(root / "英雄联盟" / "Launcher" / "Client.exe")
+        saved_pure = str(root / "old" / "LeagueClient.exe")
+        wg = str(root / "WEGAME" / "wegame.exe")
+        wgl = str(root / "英雄联盟" / "WeGameLauncher" / "launcher.exe")
+        for f in (pure, saved_pure, wg, wgl):
+            Path(f).parent.mkdir(parents=True, exist_ok=True)
+            Path(f).write_text("x", encoding="utf-8")
+        launches = []
+        running = [False]
+
+        def fake_launch(path, args=None):
+            launches.append((path, list(args or [])))
+            return True, "已启动"
+
+        launcher.launch = fake_launch
+        launcher.find_lol_client = lambda: pure
+        launcher.find_wegame = lambda: wg
+        launcher.find_wegame_launcher = lambda: wgl
+        launcher._process_running = lambda _names: running[0]
+        launcher._wait_process = lambda _names, timeout=8.0: True
+        try:
+            # auto：即使上次保存的是 WeGame 路径，也默认启动纯净客户端
+            launches.clear()
+            ok, _msg, path = launcher.launch_smart("auto", wg)
+            assert ok and path == pure and [p for p, _ in launches] == [pure], launches
+            # auto：沿用已保存的纯净客户端路径
+            launches.clear()
+            ok, _msg, path = launcher.launch_smart("auto", saved_pure)
+            assert ok and path == saved_pure and [p for p, _ in launches] == [saved_pure], launches
+            # client：跳过保存的 WeGame 路径，直接纯净客户端
+            launches.clear()
+            ok, _msg, path = launcher.launch_smart("client", wg)
+            assert ok and path == pure and [p for p, _ in launches] == [pure], launches
+            # wegame + WeGame 已运行：只调用 WeGameLauncher，让它通知 WeGame 拉起游戏
+            running[0] = True
+            launches.clear()
+            ok, _msg, path = launcher.launch_smart("wegame", saved_pure)
+            assert ok and path == wgl and [p for p, _ in launches] == [wgl], launches
+            # wegame + WeGame 未运行：先启动 WeGame(/StartFor=26)，再调用 WeGameLauncher
+            running[0] = False
+            launches.clear()
+            ok, _msg, path = launcher.launch_smart("wegame", pure)
+            assert ok and path == wgl and [p for p, _ in launches] == [wg, wgl], launches
+            assert launches[0][1] == ["/StartFor=26"], launches
+            # 找不到 WeGameLauncher 时：只打开 WeGame 的 LOL 页，仍然不回退纯净客户端
+            running[0] = True
+            launcher.find_wegame_launcher = lambda: ""
+            launches.clear()
+            ok, _msg, path = launcher.launch_smart("wegame", pure)
+            assert ok and path == wg and [p for p, _ in launches] == [wg], launches
+            # WeGame 与 WeGameLauncher 都没有：明确失败，不启动纯净客户端
+            launcher.find_wegame = lambda: ""
+            launches.clear()
+            ok, _msg, path = launcher.launch_smart("wegame", pure)
+            assert not ok and not launches and path == "", (ok, launches, path)
+        finally:
+            for k, v in orig.items():
+                setattr(launcher, k, v)
+    # 真实环境路径探测（本机有 WeGame/LOL 时）
+    assert launcher.lol_root_for(r"D:\WeGameApps\英雄联盟\WeGameLauncher\launcher.exe").lower().endswith("英雄联盟")
+
+
+def check_manual_honor_and_auto_return() -> None:
+    """手动“点赞队友”必须取消自动返回房间，避免点完赞被自动切走。"""
+    import threading
+    from app.services.session import GameSession
+
+    class Client:
+        def __init__(self):
+            self.calls = 0
+
+        def play_again(self):
+            self.calls += 1
+            return True, {}
+
+    class Log:
+        def emit(self, *a, **k):
+            pass
+
+    c = Client()
+    obj = types.SimpleNamespace(
+        client=c, _played_again=False, _auto_play_again_cancelled=True,
+        st=types.SimpleNamespace(phase="EndOfGame"), log=Log(), toast=Log(),
+    )
+    GameSession._play_again(obj)
+    assert c.calls == 0, "手动点赞后自动返回必须被取消"
+    obj._auto_play_again_cancelled = False
+    GameSession._play_again(obj)
+    assert c.calls == 1, "未取消时自动返回仍应可用"
+
+    flags = types.SimpleNamespace(_manual_honor=False, _auto_play_again_cancelled=False, _honor_try_at=0.0)
+    GameSession.begin_manual_honor(flags)
+    assert flags._manual_honor and flags._auto_play_again_cancelled
+
+    # 带锁的 honor_teammates 包装器仍能正常工作（手动线程与自动线程共用）
+    class BallotClient:
+        def honor_ballot(self):
+            return {"gameId": 123, "eligibleAllies": [{"summonerId": 11, "summonerName": "A"}],
+                    "honoredPlayers": [], "honorCategory": "HEART", "votePool": {"votes": 1}}
+
+        def honor_player(self, sid, cat, gid):
+            return True, "success"
+
+    locked = types.SimpleNamespace(
+        client=BallotClient(), log=Log(), _honored=False, _honor_game_id=0, _honor_gid_next=0.0,
+        _honor_lock=threading.Lock(),
+    )
+    locked._honor_transient = GameSession._honor_transient
+    done, msg = GameSession.honor_teammates(locked, max_votes=1)
+    assert done == 1 and locked._honored, (done, msg)
+
+
 def check_dock_layout() -> None:
     """外侧停靠：窗口化贴游戏边缘且不覆盖游戏；全屏/无留白转边缘折叠模式。"""
     from app.services import dock
@@ -1089,6 +1212,8 @@ def main() -> int:
     check_premade_inference()
     check_short_augment_ocr()
     check_first_recommend_pick_rate()
+    check_wegame_launch_flow()
+    check_manual_honor_and_auto_return()
     check_prepare_champ_select()
     check_dock_layout()
     check_gamepanel_and_playstyles()
