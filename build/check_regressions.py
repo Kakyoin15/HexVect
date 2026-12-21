@@ -826,6 +826,18 @@ def check_manual_honor_and_auto_return() -> None:
     assert done == 1 and locked._honored, (done, msg)
 
 
+def check_brand_no_old_subtitle() -> None:
+    """1.5.2：左上角品牌块去掉旧副标题，只保留 HexVect + ASSIST 版本行。"""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    txt = (root / "app" / "ui" / "main_window.py").read_text(encoding="utf-8")
+    assert "最終的な兵器AL" not in txt, "旧副标题应已删除"
+    assert 'Label("HexVect", 17' in txt, "产品名字号应放大"
+    assert "ASSIST · v{paths.VERSION}" in txt, "版本行应保留"
+    assert 'Label(f"ASSIST · v{paths.VERSION}", 9' in txt, "版本行字号应放大"
+
+
 def check_no_video_easter_egg() -> None:
     """1.5.1：彩蛋视频（随包 easter.mp4 / QtMultimedia 播放窗）必须已删除。"""
     from pathlib import Path
@@ -1229,6 +1241,7 @@ def main() -> int:
     check_wegame_launch_flow()
     check_manual_honor_and_auto_return()
     check_no_video_easter_egg()
+    check_brand_no_old_subtitle()
     check_prepare_champ_select()
     check_dock_layout()
     check_gamepanel_and_playstyles()

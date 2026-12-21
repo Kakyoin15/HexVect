@@ -1,6 +1,6 @@
 # HexVect
 
-《英雄联盟》国服「海克斯大乱斗」桌面助手。当前版本 1.5.1。Windows 10/11，Python + PySide6，可打包为 EXE。
+《英雄联盟》国服「海克斯大乱斗」桌面助手。当前版本 1.5.2。Windows 10/11，Python + PySide6，可打包为 EXE。
 
 > 本项目与 Riot Games、腾讯游戏无任何关联。所有数据来自公开统计，仅供参考。
 
@@ -18,12 +18,18 @@
 
 | 版本 | 适合 | 下载 |
 |---|---|---|
-| **安装版（推荐）** | 普通玩家：双击安装，自动创建开始菜单/桌面快捷方式与卸载入口 | [HexVect_Setup_1.5.1.exe](https://github.com/Kakyoin15/HexVect/releases/latest/download/HexVect_Setup_1.5.1.exe) |
-| **免安装版（网吧 / 绿色版）** | 解压即用；网吧、多机、U 盘 | [HexVect_Windows_v1.5.1.zip](https://github.com/Kakyoin15/HexVect/releases/latest/download/HexVect_Windows_v1.5.1.zip) |
+| **安装版（推荐）** | 普通玩家：双击安装，自动创建开始菜单/桌面快捷方式与卸载入口 | [HexVect_Setup_1.5.2.exe](https://github.com/Kakyoin15/HexVect/releases/latest/download/HexVect_Setup_1.5.2.exe) |
+| **免安装版（网吧 / 绿色版）** | 解压即用；网吧、多机、U 盘 | [HexVect_Windows_v1.5.2.zip](https://github.com/Kakyoin15/HexVect/releases/latest/download/HexVect_Windows_v1.5.2.zip) |
 
 - 安装版默认装到 `%LOCALAPPDATA%\Programs\HexVect`，**不需要管理员权限**；卸载时保留 `%APPDATA%\HexVect` 里的设置、战绩与截图。
 - 两个版本功能完全一致，使用同一个版本号；网吧/无法安装的电脑请用免安装版。
 - 未做代码签名，SmartScreen 可能提示“Windows 已保护你的电脑”：点“更多信息 → 仍要运行”即可。
+
+### 1.5.2 重点
+
+- 删除左上角品牌块里的旧副标题「最終的な兵器AL 测试版」；
+- 品牌块重新排版以适应两行文字：Logo 32px、`HexVect` 17px 粗体、`ASSIST · v1.5.2` 9px，垂直居中对齐；
+- 其余界面与功能不变（1.5.1 的去视频彩蛋、1.5.0 的 WeGame/点赞/海克斯修复全部保留）。
 
 ### 1.5.1 重点
 

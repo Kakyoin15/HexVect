@@ -1,13 +1,13 @@
 # Codebuddy 接手说明
 
-最后更新：2026-12-21 · 当前版本：**1.5.1**
+最后更新：2026-12-21 · 当前版本：**1.5.2**
 
 ## 0. 最重要的事
 
 - **项目根目录是 `E:\HaiDouAssistant`**，不是 WorkBuddy 的 space 目录
   （`C:\Users\<用户名>\WorkBuddy\spaces\2026_12_01_14-29-25` 只是会话工作区，不是源码）。
-- 版本号在 `app/core/paths.py` 的 `VERSION`，当前为 `1.5.1`。
-- 项目已建立 git：基线提交 `6bf8e02`，回退标签 `v1.0.105`、`v1.1.0` … `v1.5.0`。改代码前先确认 `git status` 干净；出问题用 `git diff` / `git checkout v1.0.105` 回退。
+- 版本号在 `app/core/paths.py` 的 `VERSION`，当前为 `1.5.2`。
+- 项目已建立 git：基线提交 `6bf8e02`，回退标签 `v1.0.105`、`v1.1.0` … `v1.5.1`。改代码前先确认 `git status` 干净；出问题用 `git diff` / `git checkout v1.0.105` 回退。
 - **不要删除**：
   - `%APPDATA%\HexVect\`：用户设置、战绩、日志、截图。
   - `release/`、`dist/`：给用户的分发包。
@@ -85,6 +85,20 @@ python app/tools/build_dataset.py
   - 重识别 0.4s，balanced/quality 下 InGame 轮询约 100ms。
 - 用一张 2560×1440 的真实三选一截图测试，3 张名字全部识别正确。
 - 回归新增“描述行不能生成候选”断言。
+
+### 1.5.2（已完成）
+
+- 左上角品牌块：`main_window.py` 删除 `n2 = Label("最終的な兵器AL 测试版", ...)` 与对应 tooltip，只保留两行：
+  - Logo 30→32px，`HexVect` 15→17px 粗体，`ASSIST · v{paths.VERSION}` 7→9px；`names.setSpacing(1)` 垂直居中；
+  - 其余侧栏导航/标题栏文字不动；开发态截图 `build/brand_152_crop.png` 验证无裁切、对齐正常。
+- 版本 1.5.1→1.5.2（`paths.py`、`installer.iss` 默认值、README 下载表、`docs/RELEASE_v1.5.2.md`）。
+- 回归新增 `check_brand_no_old_subtitle`（旧副标题必须不存在，HexVect 17 / ASSIST 9 必须存在），共 40 项。
+- 交付：
+  - `release/HexVect_Windows_1.5.2/HexVect/`（便携目录），`release/HexVect_Windows_v1.5.2.zip`（77.7MB，SHA256 `22948FAF90A095FEDA9204AB7D730BD6C1761B8B3E8AF49471ECEC5689B89EC1`）；
+  - `release/HexVect_Setup_1.5.2.exe`（55.6MB，SHA256 `802AC06B74A503383DDD2D6C962B27BC988187A033CF6D2A8545B962630A5594`）；
+  - `HexVect.exe` SHA256 `6122B22D0A77EF0BA648E6E25DD2A188CD9FB49ECAF73B1202BD7A4BFE821A86`。
+- 沙箱内未执行真实安装向导（1.5.1 时静默安装被安全策略拦截）；ISCC 编译通过，安装逻辑未变。
+- 回退点：git 标签 `v1.5.1`、`v1.5.0`、`v1.4.0` … `v1.0.105`；对应目录版和 zip 均保留。
 
 ### 1.5.1（已完成）
 
@@ -472,7 +486,7 @@ E:\HaiDouAssistant
 不解析封包、不改客户端文件、不做反作弊对抗。不要删除用户数据目录
 %APPDATA%\HexVect，也不要直接删除 dist/release/_stale_builds。
 
-当前版本 1.5.1，当前任务是：
+当前版本 1.5.2，当前任务是：
 【在这里写你要它做的事】
 
 工作流程：
