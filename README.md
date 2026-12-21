@@ -4,6 +4,11 @@
 
 > 本项目与 Riot Games、腾讯游戏无任何关联。所有数据来自公开统计，仅供参考。
 
+> **风险须知**
+> - 非官方工具，可能违反游戏《用户协议》，使用风险自担；请先用小号测试，不要在主号挂机使用。
+> - 自动化功能（自动接受对局、自动点赞、自动返回房间、自动换召唤师技能等）默认全部关闭，需自行开启；详细风险见 [docs/SAFETY.md](docs/SAFETY.md)。
+> - 本仓库为非商业个人学习作品，代码以 MIT 许可发布；素材与数据版权归 Riot Games 及第三方所有（见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)），权利人可联系删除。
+
 ### 1.5.1 重点
 
 - 删除彩蛋视频：移除连点 Logo 触发的 `easter.mp4` 视频彩蛋（不再随包分发视频，也不再打包 QtMultimedia/视频解码组件）；左侧 Logo 点击不再有任何隐藏反应。
@@ -297,3 +302,8 @@ build/        打包脚本与图标
 docs/         数据源说明、交接文档
 tools/dev/    本地验收脚本（假数据渲染社交页/首页，不联网）
 ```
+
+## 十、许可
+
+- 本仓库中由作者编写的代码以 [MIT License](LICENSE) 发布。
+- 游戏素材、图标与第三方统计数据不在 MIT 许可范围内，版权归 Riot Games 及相应第三方所有；详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

@@ -37,3 +37,6 @@ tools/dev/
 *.tmp
 settings.local.json
 @AutomationLog.txt
+
+# PyInstaller 生成的打包描述（含本机绝对路径，由打包脚本重新生成，不入库）
+*.spec

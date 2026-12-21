@@ -5,7 +5,7 @@
 ## 0. 最重要的事
 
 - **项目根目录是 `E:\HaiDouAssistant`**，不是 WorkBuddy 的 space 目录
-  （`C:\Users\86130\WorkBuddy\spaces\2026_12_01_14-29-25` 只是会话工作区，不是源码）。
+  （`C:\Users\<用户名>\WorkBuddy\spaces\2026_12_01_14-29-25` 只是会话工作区，不是源码）。
 - 版本号在 `app/core/paths.py` 的 `VERSION`，当前为 `1.5.1`。
 - 项目已建立 git：基线提交 `6bf8e02`，回退标签 `v1.0.105`、`v1.1.0` … `v1.5.0`。改代码前先确认 `git status` 干净；出问题用 `git diff` / `git checkout v1.0.105` 回退。
 - **不要删除**：
@@ -448,7 +448,7 @@ python app/tools/build_dataset.py
 你接手一个已有的 Windows 桌面项目 HexVect，项目根目录：
 E:\HaiDouAssistant
 
-不要打开 C:\Users\86130\WorkBuddy\spaces\...，那只是会话工作区，不是源码。
+不要打开 C:\Users\<用户名>\WorkBuddy\spaces\...，那只是会话工作区，不是源码。
 
 先按顺序阅读：
 1. docs/CODEBUDDY_HANDOFF.md

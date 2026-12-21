@@ -479,7 +479,7 @@
 
 | 内容 | 路径 |
 | --- | --- |
-| 源码 | `C:\Users\86130\WorkBuddy\spaces\2026_12_01_14-29-25\HaiDouAssistant\`（明日计划迁到 E 盘） |
+| 源码 | `C:\Users\<用户名>\WorkBuddy\spaces\2026_12_01_14-29-25\HaiDouAssistant\`（明日计划迁到 E 盘） |
 | 单文件 EXE | `E:\hda_build\dist\HaiDouAssistant.exe`（约 60MB） |
 | 构建缓存 | `E:\hda_build\`（work / pyi-cache，可随时删） |
 
@@ -488,7 +488,7 @@
 ## 三、明天第一件事：把工程放到 E 盘
 
 ```powershell
-robocopy "C:\Users\86130\WorkBuddy\spaces\2026_12_01_14-29-25\HaiDouAssistant" "E:\HaiDouAssistant" /E /XD .tmp build\pyi __pycache__
+robocopy "C:\Users\<用户名>\WorkBuddy\spaces\2026_12_01_14-29-25\HaiDouAssistant" "E:\HaiDouAssistant" /E /XD .tmp build\pyi __pycache__
 ```
 
 之后所有命令在 `E:\HaiDouAssistant` 下执行。
@@ -497,7 +497,7 @@ robocopy "C:\Users\86130\WorkBuddy\spaces\2026_12_01_14-29-25\HaiDouAssistant" "
 
 ```powershell
 # 运行（源码）
-$py = "C:\Users\86130\.workbuddy\binaries\python\versions\3.13.12\python.exe"
+$py = "C:\Users\<用户名>\.workbuddy\binaries\python\versions\3.13.12\python.exe"
 & $py E:\HaiDouAssistant\run.py
 
 # 打包单文件
