@@ -20,15 +20,15 @@
 
 **局内海克斯三选一浮层**
 
-![海克斯浮层](docs/images/稍后补充)
+![海克斯浮层](docs/images/海克斯浮层.png)
 
 **选人阶段浮层**
 
-![选人浮层](docs/images/稍后补充)
+![选人浮层](docs/images/选人浮层.png)
 
 **商店面板** 
 
-![商店面板](docs/images/稍后补充)
+![商店面板](docs/images/商店面板.png)
 
 ## 下载 / Download
 
