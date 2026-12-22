@@ -107,7 +107,7 @@ python app/tools/build_dataset.py
 - 战绩详情间距：
   - `_fill_teams` block spacing 4→2；`_team_summary` margins `(7,0,7,0)`、标题 10px、统计 8px，无底部 padding；
   - `_header_row` 改 `Panel(padding=0)` + `h.setContentsMargins(7,0,7,0)`、高 20px（修掉 1.6.1 中 Panel padding=6+18px 高导致列标题被裁半截的问题）；列宽与行仍一致，截图 `build/history_team_crop.png`。
-- 回归 47 项通过（新增条件概率数学校验、节流/壁纸防抖/大区颜色/间距断言）；冒烟 v1.6.2。
+- 回归 46 项通过（在既有检查里新增条件概率数学校验、节流/壁纸防抖/大区颜色/间距断言）；冒烟 v1.6.2。
 - 交付：`release/HexVect_Windows_1.6.2/HexVect/`、`release/HexVect_Windows_v1.6.2.zip`（74.2MB，SHA256 `AC596B5B1E473F50611549A1BFDFD7CADAF3D6894ACE6819E9C5F482E0938387`）、`release/HexVect_Setup_1.6.2.exe`（55.7MB，SHA256 `C94C36BCABE32D8C436DCE2BF46FB59479B8F7AE28ADCEDE51A0CC40368CCF05`）；`HexVect.exe` SHA256 `C997A6304F3657778BB77399FE8BEF076B7240F542072F69D775912826DAB7F8`。
 - GitHub 更新说明：`docs/RELEASE_v1.6.1.md`、`docs/RELEASE_v1.6.2.md`。
 - 回退点：git 标签 `v1.6.1`、`v1.6.0`、`v1.5.2` … `v1.0.105`。
