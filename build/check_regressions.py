@@ -1406,18 +1406,50 @@ def check_home_recent_and_alignment_ui_source() -> None:
     tb = (root / "app" / "ui" / "pages" / "toolbox.py").read_text(encoding="utf-8")
     assert "开启宝箱" not in tb and "def open_chests" not in (root / "app" / "services" / "rewards.py").read_text(encoding="utf-8")
     assert "第 1 选白银偏多" not in tb
-    assert "AUG_ODDS" in tb and "_odds_stage_seg" in tb and "_odds_rarity_seg" in tb and "Segmented(" in tb
-    assert "60.7" in tb and "27.8" in tb
+    assert "AUG_TRANS" in tb and "_odds_segs" in tb and "conditional_odds" in tb and "Segmented(" in tb
+    from app.ui.pages.toolbox import conditional_odds
+    base = conditional_odds((0, 0, 0, 0))
+    assert base is not None and abs(base[0][0] - 11.5) < 0.05 and abs(base[0][1] - 60.7) < 0.05
+    s1 = conditional_odds((1, 0, 0, 0))  # 第 1 选白银 → 第 2 选概率应为 2.7 / 57.0 / 40.2
+    assert s1 is not None
+    assert abs(s1[1][0] - 2.7) < 0.05 and abs(s1[1][1] - 57.0) < 0.15 and abs(s1[1][2] - 40.2) < 0.15, s1[1]
+    s12 = conditional_odds((1, 2, 0, 0))  # 第 1 选白银、第 2 选黄金 → 第 3/4 选条件概率
+    assert s12 is not None and abs(s12[2][0] - 28.4) < 0.15 and abs(s12[2][1] - 43.7) < 0.15 and abs(s12[2][2] - 28.0) < 0.15, s12[2]
+    assert abs(s12[3][0] - 30.3) < 0.2 and abs(s12[3][1] - 45.1) < 0.2 and abs(s12[3][2] - 24.6) < 0.2, s12[3]
+    for row in s1 + s12:
+        assert abs(sum(row) - 100.0) < 0.15, row
+    # 第 3 选已知（前两轮未选）也应通过条件归一化给出第 2 选的反推概率
+    s3 = conditional_odds((0, 0, 2, 0))
+    assert s3 is not None and abs(sum(s3[1]) - 100.0) < 0.15
 
     home = (root / "app" / "ui" / "pages" / "home.py").read_text(encoding="utf-8")
     assert 'grid.addWidget(_cell("总开关"' in home and "pos = i + 1" in home
     assert "breakpoint=1200" in home
+    assert "class AutoGrid" in home
     assert 'trust_chip = Chip("不注入 · 不读内存", "#3FBF8F", "#173F33", size=11)' in home
     assert 'T().accent_soft, size=10)' in home and "chip.setFixedHeight(28)" in home
 
     mw = (root / "app" / "ui" / "main_window.py").read_text(encoding="utf-8")
-    assert "def _hotkey_card" in mw and "def sync_hotkey_card" in mw and "h >= 960" in mw
+    assert "def _hotkey_card" in mw and "def sync_hotkey_card" in mw and "h >= 850" in mw
     assert "悬浮窗快捷键" in mw
+    assert "self._rz_apply_timer" in mw and "_apply_rz_pending" in mw, "拖边框缩放应做节流"
+    assert "et not in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseMove, QEvent.Type.MouseButtonRelease)" in mw
+    assert "self._scale_timer.setInterval(120)" in mw, "壁纸缩放应防抖"
+
+    # 大区互通：删除“联盟四区”胶囊，区服名差异化颜色（RichText + 调色板）
+    reg = (root / "app" / "ui" / "dialogs" / "region.py").read_text(encoding="utf-8")
+    assert "联盟四区" not in reg, "对话框不应再显示联盟四区胶囊"
+    assert "self.chip" not in reg and "server_color(" in reg and "RichText" in reg
+    from app.services import regions
+    cols = {regions.server_color(x) for x in regions.LEAGUES["联盟四区"]}
+    assert len(cols) == len(regions.LEAGUES["联盟四区"]), cols
+
+    # 赛季汇总与列表间距缩小
+    assert "block.setSpacing(2)" in hist and "w.setFixedHeight(20)" in hist and "h.setContentsMargins(7, 0, 7, 0)" in hist
+
+    # 英雄卡头像与胜率间距收紧（44px 头像 + bottom-38/-22）
+    ch = (root / "app" / "ui" / "pages" / "champions.py").read_text(encoding="utf-8")
+    assert "QRectF(r.x() + 10, r.y() + 8, 44, 44)" in ch and "r.bottom() - 38" in ch and "r.bottom() - 22" in ch
 
     wd = (root / "app" / "ui" / "widgets.py").read_text(encoding="utf-8")
     assert "setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)" in wd

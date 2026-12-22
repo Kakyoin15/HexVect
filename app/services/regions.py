@@ -61,6 +61,48 @@ def summary(server: str) -> str:
     return f"{s} · {league}，可与 {'、'.join(sib)} 互通"
 
 
+# 每个区服固定一个差异化颜色（同一联盟内依次取不同颜色，便于在界面里快速区分）
+SERVER_PALETTE = (
+    "#E7B04A", "#3FC6C0", "#7AA2F7", "#C084FC", "#7DD3A8", "#F28B82",
+    "#F6A96B", "#B9C4D4", "#E58CD8", "#8FD14F", "#5DA9E9", "#FFD166",
+    "#FF7B72", "#63B3ED", "#D6BCFA", "#9AE6B4",
+)
+
+
+def server_color(server: str) -> str:
+    s = (server or "").strip()
+    try:
+        idx = all_servers().index(s)
+    except ValueError:
+        idx = sum(ord(ch) for ch in s)
+    return SERVER_PALETTE[idx % len(SERVER_PALETTE)]
+
+
+def color_of(server: str) -> str:
+    return server_color(server)
+
+
+def colored_summary_html(server: str, text_color: str = "#8B93A1") -> str:
+    """把 summary 里的每个区服名用不同颜色渲染（QLabel RichText）。"""
+    from html import escape
+
+    s = (server or "").strip()
+    if s in ("", "国服"):
+        return f'<span style="color:{text_color}">未设置所在大区</span>'
+    me = f'<span style="color:{server_color(s)}; font-weight:700">{escape(s)}</span>'
+    league = league_of(s)
+    if not league:
+        return me + f'<span style="color:{text_color}"> · 独立大区，只能与本区玩家组队</span>'
+    sib = siblings(s)
+    if not sib:
+        return me + f'<span style="color:{text_color}"> · {escape(league)}</span>'
+    sib_html = "、".join(
+        f'<span style="color:{server_color(x)}; font-weight:600">{escape(x)}</span>' for x in sib
+    )
+    return (me + f'<span style="color:{text_color}"> · {escape(league)}，可与 </span>'
+            + sib_html + f'<span style="color:{text_color}"> 互通</span>')
+
+
 def short(server: str) -> str:
     s = (server or "").strip()
     if s in ("", "国服"):

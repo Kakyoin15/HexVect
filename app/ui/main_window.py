@@ -8,7 +8,7 @@ from typing import Dict, List, Optional
 from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPropertyAnimation, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QFrame, QHBoxLayout, QLabel, QMainWindow, QMenu, QPushButton, QSizeGrip,
+    QApplication, QFrame, QHBoxLayout, QLabel, QMainWindow, QMenu, QPushButton, QSizeGrip, QSizePolicy,
     QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget,
 )
 
@@ -132,11 +132,13 @@ class Sidebar(QWidget):
 
         self.patch_card = PatchNotesCard(self)
         lay.addWidget(self.patch_card)
-        # 大屏/全屏时更新公告和底部卡片之间会空出一大块：用悬浮窗快捷键卡填充；
-        # 窗口较矮（<880）时自动隐藏，避免把底部卡片挤出侧栏。
+        # 更新公告与底部卡片之间的弹性空间：放“悬浮窗快捷键”卡并让它吸收多余高度；
+        # 窗口较矮时隐藏卡片、由 side_spacer 顶开底部卡片，避免挤压/重叠。
         self.hotkey_card = self._hotkey_card()
-        lay.addWidget(self.hotkey_card)
-        lay.addStretch(1)
+        lay.addWidget(self.hotkey_card, 1)
+        self.side_spacer = QWidget()
+        self.side_spacer.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
+        lay.addWidget(self.side_spacer)
         self.auto_card = self._auto_card()
         lay.addWidget(self.auto_card)
         lay.addSpacing(6)
@@ -146,10 +148,6 @@ class Sidebar(QWidget):
         self.footer = self._footer()
         lay.addWidget(self.footer)
 
-    def resizeEvent(self, e):  # noqa: ANN001
-        super().resizeEvent(e)
-        self.sync_hotkey_card()
-
     def sync_hotkey_card(self, height: Optional[int] = None) -> None:
         """大屏才显示快捷键卡；侧栏自身 height 会被卡片最小高度撑大，必须用顶层窗口高度。"""
         if not hasattr(self, "hotkey_card"):
@@ -158,12 +156,19 @@ class Sidebar(QWidget):
         h = int(height) if height is not None else (
             win.height() if win is not None and win is not self else self.height()
         )
-        self.hotkey_card.setVisible(h >= 960)
+        # 1080p@125% 缩放时最大化后的逻辑高度约 864，因此阈值不能设太高（850 可覆盖）
+        show = h >= 850
+        if self.hotkey_card.isVisible() != show:
+            self.hotkey_card.setVisible(show)
+        if hasattr(self, "side_spacer"):
+            self.side_spacer.setVisible(not show)
 
     def _hotkey_card(self) -> QWidget:
         ov = self.s.overlay
-        card = widgets.Panel(padding=10, radius=10, spacing=4)
-        card.box.setContentsMargins(12, 10, 12, 10)
+        card = widgets.Panel(padding=8, radius=10, spacing=2)
+        card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
+        card.box.setContentsMargins(10, 8, 10, 8)
+        card.box.setSpacing(2)
         card.setToolTip("快捷键可在 设置 → 快捷键与窗口 修改")
         head = QHBoxLayout()
         head.setSpacing(6)
@@ -179,21 +184,26 @@ class Sidebar(QWidget):
             (ov.hotkey_damage, "赛后浮层"),
         ):
             row = QHBoxLayout()
-            row.setContentsMargins(0, 1, 0, 1)
-            row.setSpacing(7)
-            cap = Label(str(key or "-"), 9, 600, T().text2)
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(6)
+            cap = Label(str(key or "-"), 8, 600, T().text2)
             cap.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            cap.setFixedWidth(58)
+            cap.setFixedWidth(54)
+            cap.setFixedHeight(20)
             cap.setStyleSheet(
                 f"color: {T().text2}; background: {T().bg3}; border: 1px solid {T().line};"
-                " border-radius: 5px; padding: 2px 4px; font-size: 9px;"
+                " border-radius: 5px; padding: 1px 4px; font-size: 8px;"
             )
             row.addWidget(cap)
             row.addWidget(Label(label, 9, 400, T().text3), 1)
             card.box.addLayout(row)
-        tip = Label("鼠标移到屏幕左边缘可展开侧栏；游戏请使用无边框模式", 8, 400, T().text3)
-        tip.setWordWrap(True)
-        card.box.addWidget(tip)
+        # 卡片被拉高填充全屏空白时，把提示压到底部，不会出现内容挤在顶端/大段空背景
+        card.box.addStretch(1)
+        card.box.addWidget(widgets.HLine(dotted=True))
+        for tip_text in ("鼠标移到屏幕左边缘展开侧栏", "游戏请使用无边框模式"):
+            tip = Label(tip_text, 8, 400, T().text3)
+            tip.setWordWrap(True)
+            card.box.addWidget(tip)
         return card
 
     def _auto_card(self) -> QWidget:
@@ -331,7 +341,9 @@ class Sidebar(QWidget):
 
     def resizeEvent(self, e):  # noqa: ANN001
         super().resizeEvent(e)
-        QTimer.singleShot(0, self._place_indicator)
+        self.sync_hotkey_card()
+        if hasattr(self, "_indicator") and hasattr(self, "_active_idx"):
+            self._place_indicator()
 
     def showEvent(self, e):  # noqa: ANN001
         super().showEvent(e)
@@ -574,11 +586,33 @@ class _Backdrop(QWidget):
         self._wall_pm: Optional[QPixmap] = None
         self._scaled: Optional[QPixmap] = None
         self._scaled_key = (0, 0, 0)
+        self._pending_pm: Optional[QPixmap] = None
+        self._pending_key = (0, 0, 0)
+        self._scale_timer = QTimer(self)
+        self._scale_timer.setSingleShot(True)
+        self._scale_timer.setInterval(120)
+        self._scale_timer.timeout.connect(self._rescale_pending)
         self._opacity = 0.0
         self._champ = 0
         self.refresh()
 
+    def _do_scale(self, pm: QPixmap, key) -> None:  # noqa: ANN001
+        self._scaled = pm.scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                                 Qt.TransformationMode.SmoothTransformation)
+        self._scaled_key = key
+        self._pending_pm = None
+
+    def _rescale_pending(self) -> None:
+        if self._pending_pm is not None and not self._pending_pm.isNull():
+            # 若期间已经缩回原尺寸（缓存仍然有效），不要再按过期尺寸重采样
+            if self._pending_key[:2] == (self.width(), self.height()):
+                self._do_scale(self._pending_pm, self._pending_key)
+                self.update()
+
     def refresh(self) -> None:
+        if hasattr(self, "_scale_timer"):
+            self._scale_timer.stop()
+        self._pending_pm = None
         mode = getattr(self.s, "background_mode", "default")
         self._wall_pm = None
         if mode in self.WALLPAPERS:
@@ -611,16 +645,27 @@ class _Backdrop(QWidget):
         pm = self._wall_pm or self._hero_pm
         if pm is not None and not pm.isNull():
             key = (self.width(), self.height(), id(pm))
-            if self._scaled is None or self._scaled_key != key:
-                self._scaled = pm.scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-                                         Qt.TransformationMode.SmoothTransformation)
-                self._scaled_key = key
+            exact = self._scaled is not None and self._scaled_key == key
+            if not exact:
+                if self._scaled is None:
+                    self._do_scale(pm, key)
+                else:
+                    # 拖边框时每帧都用 Smooth 重采样整张壁纸非常卡：先用旧缓存拉伸过渡，
+                    # 停下 120ms 后再高质量缩放一次。
+                    self._pending_pm = pm
+                    self._pending_key = key
+                    if not self._scale_timer.isActive():
+                        self._scale_timer.start(120)
             scaled = self._scaled
-            x = (self.width() - scaled.width()) // 2
-            y = (self.height() - scaled.height()) // 2
-            p.setOpacity(self._opacity)
-            p.drawPixmap(x, y, scaled)
-            p.setOpacity(1.0)
+            if scaled is not None:
+                p.setOpacity(self._opacity)
+                if self._scaled_key == key:
+                    x = (self.width() - scaled.width()) // 2
+                    y = (self.height() - scaled.height()) // 2
+                    p.drawPixmap(x, y, scaled)
+                else:
+                    p.drawPixmap(self.rect(), scaled)
+                p.setOpacity(1.0)
             p.fillRect(self.rect(), QColor(8, 10, 12, 70) if t.is_dark else QColor(242, 243, 245, 110))
         p.end()
 
@@ -642,6 +687,12 @@ class MainWindow(QMainWindow):
         self._rz_start = None
         self._rz_geo = None
         self._rz_cursor = False
+        self._rz_pending = None
+        # 拖边框时鼠标事件可能 125~1000Hz；合并到约 12ms 一次 setGeometry，避免每帧整窗重排卡顿
+        self._rz_apply_timer = QTimer(self)
+        self._rz_apply_timer.setSingleShot(True)
+        self._rz_apply_timer.setInterval(12)
+        self._rz_apply_timer.timeout.connect(self._apply_rz_pending)
         self._avatar_icon_id = 0
         self._avatar_timer = QTimer(self)
         self._avatar_timer.setInterval(1200)
@@ -695,23 +746,25 @@ class MainWindow(QMainWindow):
             QApplication.restoreOverrideCursor()
         self._rz_cursor = False
 
+    def _apply_rz_pending(self) -> None:
+        p = self._rz_pending
+        if not p:
+            return
+        self._rz_pending = None
+        x, y, w, h = p
+        if (int(x), int(y), int(w), int(h)) == (self.x(), self.y(), self.width(), self.height()):
+            return
+        self.setGeometry(int(x), int(y), int(w), int(h))
+
     def eventFilter(self, obj, ev):  # noqa: ANN001
         try:
-            from PySide6.QtCore import QEvent
-            from PySide6.QtWidgets import QApplication
-
-            if QApplication.activeWindow() is not self or self.isMaximized():
-                return super().eventFilter(obj, ev)
             et = ev.type()
-            if et == QEvent.Type.MouseButtonPress and ev.button() == Qt.MouseButton.LeftButton:
-                edge = self._edge_at(ev.globalPosition().toPoint())
-                if edge:
-                    self._rz_edge = edge
-                    self._rz_start = ev.globalPosition().toPoint()
-                    self._rz_geo = self.geometry()
-                    return True
-            elif et == QEvent.Type.MouseMove:
-                if self._rz_edge and (ev.buttons() & Qt.MouseButton.LeftButton):
+            # 先过滤非鼠标事件：以前每个事件都进 Python eventFilter 并调 super()，
+            # 拖边框重绘/布局期间事件量很大，会额外卡顿。
+            if et not in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseMove, QEvent.Type.MouseButtonRelease):
+                return False
+            if self._rz_edge:
+                if et == QEvent.Type.MouseMove and (ev.buttons() & Qt.MouseButton.LeftButton):
                     d = ev.globalPosition().toPoint() - self._rz_start
                     g = self._rz_geo
                     x, y, w, h = g.x(), g.y(), g.width(), g.height()
@@ -724,8 +777,27 @@ class MainWindow(QMainWindow):
                         nh = max(minh, h - d.y()); y = g.y() + (h - nh); h = nh
                     if "b" in self._rz_edge:
                         h = max(minh, h + d.y())
-                    self.setGeometry(x, y, w, h)
+                    self._rz_pending = (x, y, w, h)
+                    if not self._rz_apply_timer.isActive():
+                        self._rz_apply_timer.start()
                     return True
+                if et == QEvent.Type.MouseButtonRelease:
+                    self._rz_apply_timer.stop()
+                    self._apply_rz_pending()
+                    self._rz_edge = ""
+                    self._clear_resize_cursor()
+                    return True
+            if self.isMaximized() or QApplication.activeWindow() is not self:
+                return False
+            if et == QEvent.Type.MouseButtonPress and ev.button() == Qt.MouseButton.LeftButton:
+                edge = self._edge_at(ev.globalPosition().toPoint())
+                if edge:
+                    self._rz_edge = edge
+                    self._rz_start = ev.globalPosition().toPoint()
+                    self._rz_geo = self.geometry()
+                    self._rz_pending = None
+                    return True
+            elif et == QEvent.Type.MouseMove:
                 edge = self._edge_at(ev.globalPosition().toPoint())
                 shapes = {"l": Qt.CursorShape.SizeHorCursor, "r": Qt.CursorShape.SizeHorCursor,
                           "t": Qt.CursorShape.SizeVerCursor, "b": Qt.CursorShape.SizeVerCursor,
@@ -737,13 +809,9 @@ class MainWindow(QMainWindow):
                         self._rz_cursor = True
                 elif self._rz_cursor:
                     self._clear_resize_cursor()
-            elif et == QEvent.Type.MouseButtonRelease and self._rz_edge:
-                self._rz_edge = ""
-                self._clear_resize_cursor()
-                return True
         except Exception:  # noqa: BLE001
             pass
-        return super().eventFilter(obj, ev)
+        return False
 
     # ------------------------------------------------------------ 构建
     def _build(self) -> None:

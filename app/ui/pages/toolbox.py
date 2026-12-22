@@ -20,15 +20,47 @@ from ..widgets import (
 )
 
 # ARAMKit 公开“海克斯稀有度概率”页（v16.24 · 2026-12-20 · 约 4958 万场）：
-# 每阶段 (白银, 黄金, 棱彩) 出现率 %；与页面“阶段分布”一致。
-AUG_ODDS = (
-    (11.5, 60.7, 27.8),
-    (29.7, 44.6, 25.7),
-    (29.8, 44.4, 25.8),
-    (30.2, 45.0, 24.7),
+# 阶段基础分布（第 1 选）与相邻阶段条件转移矩阵（行=当前阶段稀有度，列=下一阶段）。
+# 行/列顺序均为 (白银, 黄金, 棱彩)，单位为 %。
+AUG_BASE = (11.5, 60.7, 27.8)
+AUG_TRANS = (
+    ((2.7, 57.0, 40.2), (33.4, 40.3, 26.3), (32.6, 48.8, 18.6)),   # 第 1 选 → 第 2 选
+    ((27.1, 42.3, 30.6), (28.4, 43.7, 28.0), (35.2, 48.1, 16.7)),  # 第 2 选 → 第 3 选
+    ((31.5, 40.0, 28.5), (26.8, 47.0, 26.2), (34.7, 47.3, 18.0)),  # 第 3 选 → 第 4 选
 )
 AUG_ODDS_NAMES = ("白银", "黄金", "棱彩")
 AUG_ODDS_COLORS = ("#B9C4D4", "#E5B053", "#C084FC")
+
+
+def conditional_odds(choices) -> Optional[List[List[float]]]:
+    """已知部分阶段稀有度时，推算每个阶段的三档条件概率（%）。
+
+    choices: 长度 4，0=未选，1=白银，2=黄金，3=棱彩。
+    例：(1,0,0,0) 表示“第 1 选白银”，返回第 2/3/4 选分别的三档概率；
+    (1,2,0,0) 表示“第 1 选白银、第 2 选黄金”，返回第 3/4 选的三档概率。
+    做法：用阶段基础分布 + 相邻阶段条件转移枚举 3^4=81 条序列后条件归一化。
+    组合概率为 0 时返回 None。
+    """
+    import itertools
+
+    cs = [int(x or 0) for x in (choices or [])]
+    cs = (cs + [0, 0, 0, 0])[:4]
+    total = 0.0
+    acc = [[0.0, 0.0, 0.0] for _ in range(4)]
+    for seq in itertools.product(range(3), repeat=4):
+        if any(c and seq[i] != c - 1 for i, c in enumerate(cs)):
+            continue
+        p = float(AUG_BASE[seq[0]])
+        for st in range(3):
+            p *= float(AUG_TRANS[st][seq[st]][seq[st + 1]]) / 100.0
+        if p <= 0:
+            continue
+        total += p
+        for st in range(4):
+            acc[st][seq[st]] += p
+    if total <= 0:
+        return None
+    return [[v / total * 100.0 for v in row] for row in acc]
 
 
 class Row(QWidget):
@@ -163,116 +195,107 @@ class ToolboxPage(QWidget):
 
     def _augment_odds_card(self) -> Panel:
         p = Panel(padding=16, radius=14, spacing=8)
-        self._odds_stage = 0
-        self._odds_rarity = 0
+        self._odds_choices = [0, 0, 0, 0]
+        self._odds_segs = []
         head = QHBoxLayout()
-        head.addWidget(L("海克斯稀有度概率", 13, 600))
+        head.addWidget(L("海克斯稀有度概率（条件查询）", 13, 600))
         head.addWidget(Chip("可查询 · 16.24", T().accent, T().accent_soft, size=8))
         head.addStretch(1)
+        reset = QPushButton("清空条件")
+        reset.setObjectName("Ghost")
+        reset.setFixedHeight(28)
+        reset.clicked.connect(self._reset_odds)
+        head.addWidget(reset)
         head.addWidget(L("ARAMKit · 2026-12-20 · 4958 万场", 8, 400, T().text3))
         p.box.addLayout(head)
-        sub = L("按「阶段 + 稀有度」查询三档出现率：第 1 选是黄金最多（60.7%），棱彩 27.8%、白银 11.5%，并非白银最多。", 9, 400, T().text3)
+        sub = L("选择已知阶段（可多选）：例如第 1 选白银 → 算出后 3 轮三档概率；第 1 选白银 + 第 2 选黄金 → 算出后 2 轮；以此类推。", 9, 400, T().text3)
         sub.setWordWrap(True)
         p.box.addWidget(sub)
 
-        r1 = QHBoxLayout()
-        r1.setSpacing(8)
-        r1.addWidget(L("阶段", 10, 500, T().text2))
-        self._odds_stage_seg = Segmented(["第 1 选", "第 2 选", "第 3 选", "第 4 选"], 0)
-        self._odds_stage_seg.changed.connect(self._on_odds_change)
-        r1.addWidget(self._odds_stage_seg)
-        r1.addStretch(1)
-        p.box.addLayout(r1)
-        r2 = QHBoxLayout()
-        r2.setSpacing(8)
-        r2.addWidget(L("稀有度", 10, 500, T().text2))
-        self._odds_rarity_seg = Segmented(["全部", "白银", "黄金", "棱彩"], 0)
-        self._odds_rarity_seg.changed.connect(self._on_odds_change)
-        r2.addWidget(self._odds_rarity_seg)
-        r2.addStretch(1)
-        p.box.addLayout(r2)
+        for i in range(4):
+            r = QHBoxLayout()
+            r.setSpacing(8)
+            lb = L(f"第 {i + 1} 选", 10, 500, T().text2)
+            lb.setFixedWidth(52)
+            r.addWidget(lb)
+            seg = Segmented(["未选", "白银", "黄金", "棱彩"], 0)
+            seg.changed.connect(lambda idx, k=i: self._on_odds_choice(k, idx))
+            self._odds_segs.append(seg)
+            r.addWidget(seg)
+            r.addStretch(1)
+            p.box.addLayout(r)
+
+        legend = QHBoxLayout()
+        legend.setSpacing(8)
+        legend.addWidget(L("图例：", 8, 400, T().text3))
+        for nm, c in zip(AUG_ODDS_NAMES, AUG_ODDS_COLORS):
+            legend.addWidget(L(nm, 9, 600, c))
+        legend.addStretch(1)
+        p.box.addLayout(legend)
 
         self._odds_box = QVBoxLayout()
         self._odds_box.setSpacing(6)
         p.box.addLayout(self._odds_box)
         self._render_odds()
         p.box.addWidget(HLine(dotted=True))
-        p.box.addWidget(L("数据版本 16.24 · 更新 2026-12-20 · 基于约 4958 万场公开统计；仅作参考，实际以当局客户端为准。", 8, 400, T().text3))
+        p.box.addWidget(L(
+            "数据：ARAMKit 公开概率页 16.24 / 2026-12-20（约 4958 万场）；由阶段基础分布与相邻阶段条件转移矩阵推算，"
+            "仅作参考，实际以当局客户端为准。", 8, 400, T().text3))
         return p
 
-    def _on_odds_change(self, _idx: int = 0) -> None:
-        self._odds_stage = max(0, min(3, self._odds_stage_seg.current()))
-        self._odds_rarity = max(0, min(3, self._odds_rarity_seg.current()))
+    def _on_odds_choice(self, stage: int, idx: int) -> None:
+        if 0 <= stage < 4:
+            self._odds_choices[stage] = max(0, min(3, int(idx)))
+        self._render_odds()
+
+    def _reset_odds(self) -> None:
+        self._odds_choices = [0, 0, 0, 0]
+        for seg in getattr(self, "_odds_segs", []):
+            seg.set_current(0)
         self._render_odds()
 
     def _render_odds(self) -> None:
         if not hasattr(self, "_odds_box"):
             return
         clear_layout(self._odds_box)
-        stage = max(0, min(3, getattr(self, "_odds_stage", 0)))
-        rar = max(0, min(3, getattr(self, "_odds_rarity", 0)))
-        if rar == 0:
-            vals = AUG_ODDS[stage]
-            top = QHBoxLayout()
-            top.setSpacing(8)
-            top.addWidget(L(f"第 {stage + 1} 选", 12, 700, T().text))
-            for nm, v, c in zip(AUG_ODDS_NAMES, vals, AUG_ODDS_COLORS):
-                top.addWidget(L(nm, 10, 600, c))
-                top.addWidget(L(f"{v:.1f}%", 13, 700, c, numeric=True))
-            top.addStretch(1)
-            self._odds_box.addLayout(top)
-            for i, row_vals in enumerate(AUG_ODDS):
-                row = QHBoxLayout()
-                row.setSpacing(8)
-                sel = i == stage
-                lb = L(f"第 {i + 1} 选", 10, 700 if sel else 500, T().accent if sel else T().text2)
-                lb.setFixedWidth(52)
-                row.addWidget(lb)
-                bar = QHBoxLayout()
-                bar.setSpacing(2)
-                for v, c in zip(row_vals, AUG_ODDS_COLORS):
-                    seg = QWidget()
-                    seg.setFixedHeight(9)
-                    seg.setStyleSheet(f"background: {c}; border-radius: 4px;")
-                    bar.addWidget(seg, max(1, int(v * 10)))
-                row.addLayout(bar, 1)
-                for v, c in zip(row_vals, AUG_ODDS_COLORS):
-                    val = L(f"{v:.1f}%", 9, 600, c, numeric=True)
-                    val.setFixedWidth(44)
-                    val.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-                    row.addWidget(val)
-                self._odds_box.addLayout(row)
+        choices = list(getattr(self, "_odds_choices", [0, 0, 0, 0]))
+        probs = conditional_odds(choices)
+        if probs is None:
+            self._odds_box.addWidget(L("当前已选条件组合在样本中概率为 0%（未出现），请调整已选阶段。", 10, 500, "#E0913C"))
             return
-        idx = rar - 1
-        name, color = AUG_ODDS_NAMES[idx], AUG_ODDS_COLORS[idx]
-        vals = [row[idx] for row in AUG_ODDS]
-        top = QHBoxLayout()
-        top.setSpacing(8)
-        top.addWidget(L(f"第 {stage + 1} 选 · {name}", 12, 700, T().text))
-        top.addWidget(L(f"{vals[stage]:.1f}%", 13, 700, color, numeric=True))
-        top.addStretch(1)
-        self._odds_box.addLayout(top)
-        for i, v in enumerate(vals):
-            sel = i == stage
+        chosen = [f"第 {i + 1} 选 {AUG_ODDS_NAMES[c - 1]}" for i, c in enumerate(choices) if c]
+        if chosen:
+            cond = L("已选条件：" + "、".join(chosen) + " → 未选阶段显示条件概率，已选阶段固定为 100%", 9, 500, T().accent)
+            cond.setWordWrap(True)
+            self._odds_box.addWidget(cond)
+        else:
+            self._odds_box.addWidget(L("尚未选择条件，下面为各阶段的无条件出现率（第 1 选黄金最多）。", 9, 400, T().text3))
+        for i in range(4):
+            vals = probs[i]
+            known = choices[i] > 0
             row = QHBoxLayout()
             row.setSpacing(8)
-            lb = L(f"第 {i + 1} 选", 10, 700 if sel else 500, T().accent if sel else T().text2)
-            lb.setFixedWidth(52)
+            lb = L(f"第 {i + 1} 选" + ("·已知" if known else ""), 10, 700 if known else 500,
+                   T().accent if known else T().text2)
+            lb.setFixedWidth(76)
             row.addWidget(lb)
-            bar = QProgressBar()
-            bar.setRange(0, 100)
-            bar.setValue(int(round(v)))
-            bar.setTextVisible(False)
-            bar.setFixedHeight(9)
-            bar.setStyleSheet(
-                f"QProgressBar{{background:{T().bg3};border:none;border-radius:4px;}}"
-                f"QProgressBar::chunk{{background:{color};border-radius:4px;}}"
-            )
-            row.addWidget(bar, 1)
-            val = L(f"{v:.1f}%", 9, 600, color, numeric=True)
-            val.setFixedWidth(44)
-            val.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            row.addWidget(val)
+            bar = QHBoxLayout()
+            bar.setSpacing(2)
+            for v, c in zip(vals, AUG_ODDS_COLORS):
+                if v <= 0.05:
+                    continue
+                seg = QWidget()
+                seg.setFixedHeight(9)
+                seg.setStyleSheet(f"background: {c}; border-radius: 4px;")
+                bar.addWidget(seg, max(1, int(round(v * 10))))
+            if bar.count() == 0:
+                bar.addStretch(1)
+            row.addLayout(bar, 1)
+            for v, c in zip(vals, AUG_ODDS_COLORS):
+                val = L(f"{v:.1f}%", 9, 600, c, numeric=True)
+                val.setFixedWidth(44)
+                val.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                row.addWidget(val)
             self._odds_box.addLayout(row)
 
     def _client_fix_card(self) -> Panel:

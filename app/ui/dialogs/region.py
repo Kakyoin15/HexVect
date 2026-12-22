@@ -1,11 +1,14 @@
 """大区互通查询：选一个大区，看它能和哪些区加好友、组队。只做查询，不改任何设置。"""
 from __future__ import annotations
 
+from html import escape
+
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import QComboBox, QDialog, QHBoxLayout, QPushButton, QVBoxLayout, QWidget
 
 from ...services import regions
-from ..widgets import Chip, HLine, Label, Panel, T
+from ..widgets import HLine, Label, Panel, T
 
 
 class RegionDialog(QDialog):
@@ -41,8 +44,14 @@ class RegionDialog(QDialog):
                 item.setEnabled(False)
             for srv in servers:
                 self.combo.addItem(f"    {srv}", srv)
+                item = self.combo.model().item(self.combo.count() - 1)
+                if item is not None:
+                    item.setForeground(QBrush(QColor(regions.server_color(srv))))
         for srv in regions.INDEPENDENT:
             self.combo.addItem(f"独立大区 · {srv}", srv)
+            item = self.combo.model().item(self.combo.count() - 1)
+            if item is not None:
+                item.setForeground(QBrush(QColor(regions.server_color(srv))))
 
         idx = self.combo.findData(server) if server else -1
         if idx < 0:
@@ -51,18 +60,14 @@ class RegionDialog(QDialog):
         self.combo.currentIndexChanged.connect(self._update)
         card.box.addWidget(self.combo)
 
-        self.result = Label("", 11, 500, T().accent)
+        self.result = Label("", 11, 500, T().text)
+        self.result.setTextFormat(Qt.TextFormat.RichText)
         self.result.setWordWrap(True)
         card.box.addWidget(self.result)
         self.detail = Label("", 9, 400, T().text3)
+        self.detail.setTextFormat(Qt.TextFormat.RichText)
         self.detail.setWordWrap(True)
         card.box.addWidget(self.detail)
-
-        foot = QHBoxLayout()
-        foot.addStretch(1)
-        self.chip = Chip("同联盟互通", T().accent, T().accent_soft, size=9)
-        foot.addWidget(self.chip)
-        card.box.addLayout(foot)
 
         self._update()
 
@@ -70,12 +75,32 @@ class RegionDialog(QDialog):
         srv = self.combo.currentData() or ""
         if srv in regions.LEAGUES:
             return
-        self.result.setText(regions.summary(srv))
-        league = regions.league_of(srv)
+        s = str(srv or "").strip()
+        color = regions.server_color(s) if s else T().text
+        me = f'<span style="color:{color}; font-weight:700">{escape(s or "未设置")}</span>'
+        league = regions.league_of(s)
         if league:
+            sib = regions.siblings(s)
+            sib_html = "、".join(
+                f'<span style="color:{regions.server_color(x)}; font-weight:600">{escape(x)}</span>'
+                for x in sib
+            )
+            self.result.setText(
+                me
+                + f'<span style="color:{T().text2}"> · {escape(league)}，可与 </span>'
+                + sib_html
+                + f'<span style="color:{T().text2}"> 互通</span>'
+            )
             members = regions.LEAGUES[league]
-            self.detail.setText("同联盟区服：" + "、".join(members))
-            self.chip.set_style(f"{league}", T().accent, T().accent_soft)
+            members_html = "、".join(
+                f'<span style="color:{regions.server_color(x)}; font-weight:600">{escape(x)}</span>'
+                for x in members
+            )
+            self.detail.setText(f'<span style="color:{T().text3}">同联盟区服：</span>' + members_html)
         else:
-            self.detail.setText("艾欧尼亚、黑色玫瑰、峡谷之巅为独立大区，暂不参与跨区匹配。")
-            self.chip.set_style("独立大区", T().text3, T().bg3)
+            self.result.setText(me + f'<span style="color:{T().text2}"> · 独立大区，只能与本区玩家组队</span>')
+            ind_html = "、".join(
+                f'<span style="color:{regions.server_color(x)}; font-weight:600">{escape(x)}</span>'
+                for x in regions.INDEPENDENT
+            )
+            self.detail.setText(ind_html + f'<span style="color:{T().text3}"> 为独立大区，暂不参与跨区匹配。</span>')

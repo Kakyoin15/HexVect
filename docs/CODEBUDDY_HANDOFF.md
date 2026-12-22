@@ -1,13 +1,13 @@
 # Codebuddy 接手说明
 
-最后更新：2026-12-22 · 当前版本：**1.6.1**
+最后更新：2026-12-22 · 当前版本：**1.6.2**
 
 ## 0. 最重要的事
 
 - **项目根目录是 `E:\HaiDouAssistant`**，不是 WorkBuddy 的 space 目录
   （`C:\Users\<用户名>\WorkBuddy\spaces\2026_12_01_14-29-25` 只是会话工作区，不是源码）。
-- 版本号在 `app/core/paths.py` 的 `VERSION`，当前为 `1.6.1`。
-- 项目已建立 git：基线提交 `6bf8e02`，回退标签 `v1.0.105`、`v1.1.0` … `v1.6.0`。改代码前先确认 `git status` 干净；出问题用 `git diff` / `git checkout v1.0.105` 回退。
+- 版本号在 `app/core/paths.py` 的 `VERSION`，当前为 `1.6.2`。
+- 项目已建立 git：基线提交 `6bf8e02`，回退标签 `v1.0.105`、`v1.1.0` … `v1.6.1`。改代码前先确认 `git status` 干净；出问题用 `git diff` / `git checkout v1.0.105` 回退。
 - **不要删除**：
   - `%APPDATA%\HexVect\`：用户设置、战绩、日志、截图。
   - `release/`、`dist/`：给用户的分发包。
@@ -85,6 +85,32 @@ python app/tools/build_dataset.py
   - 重识别 0.4s，balanced/quality 下 InGame 轮询约 100ms。
 - 用一张 2560×1440 的真实三选一截图测试，3 张名字全部识别正确。
 - 回归新增“描述行不能生成候选”断言。
+
+### 1.6.2（已完成）
+
+- 拖边框卡顿：
+  - `MainWindow` 新增 `_rz_pending` + `_rz_apply_timer`(singleShot 12ms) + `_apply_rz_pending`：MouseMove 只记录目标矩形，12ms 合并一次 `setGeometry`，MouseRelease 立即应用最终矩形；
+  - `eventFilter` 先判断事件类型，非 Press/Move/Release 直接 return False，不再所有事件都进 Python/`super()`；
+  - `Sidebar.resizeEvent` 直接调用 `_place_indicator`（不再每次 resize 新建 singleShot）；`sync_hotkey_card` 仅在可见性变化时 `setVisible`；
+  - `_Backdrop` 壁纸缩放加 120ms 防抖（`_pending_pm` + `_scale_timer`），拖拽期间先拉伸旧缓存，停下后 `_do_scale` 平滑重采样并 update。
+- 全屏侧栏空白（根因：1.6.1 阈值 960 在 1080p@125% 最大化后逻辑高度 864/912 时不显示；且侧栏之前用 addStretch 留空）：
+  - Sidebar 布局改为 `patch_card → hotkey_card(stretch=1) → side_spacer(Expanding) → 底部卡片`；hotkey 卡 `setSizePolicy(Expanding)` + 卡片内部 `addStretch(1)` 把提示压底；
+  - `sync_hotkey_card` 阈值 `h >= 850`；≥850 时 hotkey 吸收全部剩余高度（实测 1600×1080: y479 h334，auto 817；912: h166，auto 649；864: h129，auto 612），<850 隐藏且 spacer 顶住底栏（720 footer 708）；截图 `build/sidebar_1080.png`。
+  - 注意：`settings.window_geometry` 存了最大化状态时 `win.show()` 后直接 `resize()` 会被忽略，测试要先 `showNormal()` 或清空 `window_geometry`。
+- 海克斯稀有度条件概率：
+  - toolbox 新增 `AUG_BASE=(11.5,60.7,27.8)`、`AUG_TRANS`（ARAMKit 公开概率页 16.24/2026-12-20 的 1→2、2→3、3→4 三张条件转移矩阵，行=当前、列=下一，顺序白银/黄金/棱彩）与 `conditional_odds(choices)`：枚举 3^4 序列按链式概率加权、按已知阶段过滤后归一化；返回 4×3 百分比，概率为 0 返回 None。
+  - UI：4 个 `Segmented(["未选","白银","黄金","棱彩"])` + 清空条件按钮；`_render_odds` 动态显示已选条件、每阶段三色条与三档数值（已选阶段标“已知”并固定 100%），条件无解时提示。回归校核：第1白银→第2选 2.70/57.08/40.22；第1白银+第2黄金→第3 28.37/43.66/27.97、第4 30.34/45.10/24.56；每行和为 100。
+  - 截图 `build/odds_cond_s1_silver.png`、`build/odds_cond_s1silver_s2gold.png`。
+- 大区互通：
+  - `regions.py` 新增 `SERVER_PALETTE`（16 色）+ `server_color()/color_of()/colored_summary_html()`（同联盟内索引连续，颜色互不相同）；
+  - `region.py` 重写：删除底部 `Chip`/`foot`（不再出现“联盟四区”胶囊）；`result/detail` 改 RichText，每个区服名用各自颜色加粗；下拉列表服务器项 `setForeground(QBrush(color))`；独立大区也着色。截图 `build/region_color.png`。
+- 战绩详情间距：
+  - `_fill_teams` block spacing 4→2；`_team_summary` margins `(7,0,7,0)`、标题 10px、统计 8px，无底部 padding；
+  - `_header_row` 改 `Panel(padding=0)` + `h.setContentsMargins(7,0,7,0)`、高 20px（修掉 1.6.1 中 Panel padding=6+18px 高导致列标题被裁半截的问题）；列宽与行仍一致，截图 `build/history_team_crop.png`。
+- 回归 47 项通过（新增条件概率数学校验、节流/壁纸防抖/大区颜色/间距断言）；冒烟 v1.6.2。
+- 交付：`release/HexVect_Windows_1.6.2/HexVect/`、`release/HexVect_Windows_v1.6.2.zip`（74.2MB，SHA256 `AC596B5B1E473F50611549A1BFDFD7CADAF3D6894ACE6819E9C5F482E0938387`）、`release/HexVect_Setup_1.6.2.exe`（55.7MB，SHA256 `C94C36BCABE32D8C436DCE2BF46FB59479B8F7AE28ADCEDE51A0CC40368CCF05`）；`HexVect.exe` SHA256 `C997A6304F3657778BB77399FE8BEF076B7240F542072F69D775912826DAB7F8`。
+- GitHub 更新说明：`docs/RELEASE_v1.6.1.md`、`docs/RELEASE_v1.6.2.md`。
+- 回退点：git 标签 `v1.6.1`、`v1.6.0`、`v1.5.2` … `v1.0.105`。
 
 ### 1.6.1（已完成）
 
@@ -530,7 +556,7 @@ E:\HaiDouAssistant
 不解析封包、不改客户端文件、不做反作弊对抗。不要删除用户数据目录
 %APPDATA%\HexVect，也不要直接删除 dist/release/_stale_builds。
 
-当前版本 1.6.1，当前任务是：
+当前版本 1.6.2，当前任务是：
 【在这里写你要它做的事】
 
 工作流程：

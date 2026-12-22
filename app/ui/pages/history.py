@@ -795,7 +795,7 @@ class HistoryPage(QWidget):
         }
         for team, title in ((1, "我方"), (2, "对方")):
             block = QVBoxLayout()
-            block.setSpacing(4)
+            block.setSpacing(2)
             group = [p for p in players if p.get("team") == team]
             kills = sum(int(p.get("kills") or 0) for p in group)
             goldsum = sum(int(p.get("gold") or 0) for p in group)
@@ -860,10 +860,10 @@ class HistoryPage(QWidget):
         """队伍标题 + 完整汇总数据，整行显示，不省略。"""
         w = QWidget()
         h = QHBoxLayout(w)
-        h.setContentsMargins(7, 2, 7, 2)
+        h.setContentsMargins(7, 0, 7, 0)
         h.setSpacing(8)
-        h.addWidget(Label(title, 11, 600, T().accent if team == 1 else "#BE5545"), 0, Qt.AlignmentFlag.AlignTop)
-        lb = Label(stats, 9, 400, T().text3)
+        h.addWidget(Label(title, 10, 600, T().accent if team == 1 else "#BE5545"), 0, Qt.AlignmentFlag.AlignVCenter)
+        lb = Label(stats, 8, 400, T().text3)
         lb.setWordWrap(True)
         lb.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         h.addWidget(lb, 1)
@@ -872,23 +872,25 @@ class HistoryPage(QWidget):
     def _header_row(self, ws=None) -> Panel:
         """伤害/承伤/经济/装备列表头；固定列宽与玩家行严格共用，数值右对齐。"""
         ws = ws or self._col_widths()
-        w = Panel(padding=6, radius=9, spacing=0, fill="transparent", border="transparent")
-        w.setFixedHeight(24)
+        # 不要用 Panel(padding=6) + 固定 18 高：上下 padding 会把列标题裁成半截；
+        # 改为无 padding，左右 margin 7 与玩家行（Panel padding 6 + 内 margin 1）完全一致。
+        w = Panel(padding=0, radius=9, spacing=0, fill="transparent", border="transparent")
+        w.setFixedHeight(20)
         w.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         h = QHBoxLayout()
-        h.setContentsMargins(1, 0, 1, 0)
+        h.setContentsMargins(7, 0, 7, 0)
         h.setSpacing(6)
         w.box.addLayout(h)
         cell = QWidget()
         cell.setFixedWidth(ws[0])
         h.addWidget(cell)
         for i, name in enumerate(("伤害", "承伤", "经济")):
-            lb = Label(name, 9, 400, T().text3)
+            lb = Label(name, 8, 400, T().text3)
             lb.setFixedWidth(ws[i + 1])
             lb.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             h.addWidget(lb)
         # 装备列和玩家行一样吃剩余宽度并右对齐，表头“装备”才会正好在图标上方
-        eq = Label("装备", 9, 400, T().text3)
+        eq = Label("装备", 8, 400, T().text3)
         eq.setMinimumWidth(ws[4])
         eq.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         eq.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
