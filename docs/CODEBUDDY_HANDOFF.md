@@ -1,13 +1,13 @@
 # Codebuddy 接手说明
 
-最后更新：2026-12-21 · 当前版本：**1.5.2**
+最后更新：2026-12-22 · 当前版本：**1.6.0**
 
 ## 0. 最重要的事
 
 - **项目根目录是 `E:\HaiDouAssistant`**，不是 WorkBuddy 的 space 目录
   （`C:\Users\<用户名>\WorkBuddy\spaces\2026_12_01_14-29-25` 只是会话工作区，不是源码）。
-- 版本号在 `app/core/paths.py` 的 `VERSION`，当前为 `1.5.2`。
-- 项目已建立 git：基线提交 `6bf8e02`，回退标签 `v1.0.105`、`v1.1.0` … `v1.5.1`。改代码前先确认 `git status` 干净；出问题用 `git diff` / `git checkout v1.0.105` 回退。
+- 版本号在 `app/core/paths.py` 的 `VERSION`，当前为 `1.6.0`。
+- 项目已建立 git：基线提交 `6bf8e02`，回退标签 `v1.0.105`、`v1.1.0` … `v1.5.2`。改代码前先确认 `git status` 干净；出问题用 `git diff` / `git checkout v1.0.105` 回退。
 - **不要删除**：
   - `%APPDATA%\HexVect\`：用户设置、战绩、日志、截图。
   - `release/`、`dist/`：给用户的分发包。
@@ -85,6 +85,29 @@ python app/tools/build_dataset.py
   - 重识别 0.4s，balanced/quality 下 InGame 轮询约 100ms。
 - 用一张 2560×1440 的真实三选一截图测试，3 张名字全部识别正确。
 - 回归新增“描述行不能生成候选”断言。
+
+### 1.6.0（已完成）
+
+- 开发者模式隐藏：`settings.py` 关于页删除“点击 5 次开启开发者模式”标签与点击切换逻辑（`config.dev_mode` 仅保留兼容字段，无 UI/功能）；公开版不再暴露隐藏入口。
+- 自动化默认修复：`AutomationSettings` 四项默认全部 `False`；删除 `from_dict/get` 里“全关→强制全开”与“enabled 开启但子项全关→强制全开”旧迁移；新装首次启动全关，已有用户配置原样保留；回归 `check_automation_defaults_off`。
+- 奖励与任务旧版只展示首个目标且 `claim_all` 不处理任务；现在：
+  - `rewards.missions` 读取全部子目标进度、title/desc、claimable(`SELECT_REWARDS`)/done/claimed；可领取排最前；多目标 `progress` 拼接；
+  - 新增 `reward_grants()` / `_claim_reward_grants()`（GET `/lol-rewards/v1/grants?status=PENDING_SELECTION`；POST `/lol-rewards/v1/grants/{id}/select` body `{grantId,rewardGroupId,selections}`）；
+  - 新增 `_claim_missions()/claim_mission_rewards()`（`SELECT_REWARDS` → PUT `/lol-missions/v1/player/{id}` `{"rewardGroups":[...]}`，兼容 objectives.rewardGroups）；
+  - `claim_all` 汇总：任务 + lol-rewards + event-hub claim-all + loot redeemables，返回分类明细；
+  - `toolbox.py`：`_RewardJob` 返回 4 项（多 grants）；任务卡片显示全部子目标进度条、可领任务单独“领取”按钮；一键领取/单领改为 `_ClaimJob` 后台线程；回归 `check_rewards_missions_and_claims`；UI 实测截图 `build/rewards_ui_152.png` 与异步领取请求断言。
+  - 注意：Riot 官方机制任务奖励多数自动发放，只有 `SELECT_REWARDS` 需要选择；无法凭空“领取”未完成/无奖励组任务，失败如实提示。
+- 数据更新：Data Dragon 最新仍 16.24.1（国服 26.24）；veyra-assist public current.json dataDate 2026-12-20 / patch 16.24；aramkit 公开页 v16.24、更新 2026-12-20；未调用 `/api/`。
+  - `build_dataset.py` 保留旧 meta 的 sources/aramkit/disclaimer，新增 `statPatch`、CN patch 16.x→26.x 映射；备份旧数据 `_stale_builds/app_data_2026-12-11`；重建后 173 英雄 / 235 海克斯 / 173 详情 / 863 装备；
+  - 新快照下 `check_shop_groups_and_synergy` 原固定取首个 itemLink 可能被过滤为空，改为遍历有效 itemLink 找联动；新增 `check_dataset_snapshot_current`。
+- 首页最近战绩：`home._recent_panel` 删除无标签的 `rec.damage` 列；`history.is_mvp_record(rec, my_puuid)` 判断本人是否胜方 `player_score` 最高，是则显示金色 `MVP` 胶囊；回归 `check_home_recent_and_alignment_ui_source`。
+- 战绩详情对齐：`_fill_teams` 的 `block.addWidget(header, AlignLeft)` 导致表头 Panel 按 sizeHint 收缩；改为不传对齐铺满整行；`_val` 由 AlignCenter 改 AlignRight 与表头一致；表头“装备”改 Expanding 右对齐与图标对齐；合成十人表实测表头与数据右边界一致（截图 `build/history_aligned.png`）。
+- 启动无边框强提醒：新增 `app/ui/dialogs/borderless.py`（醒目弹窗 + “我知道了”/“不再重复提醒”）；`OverlaySettings.borderless_reminder=True`；`main.py` 在免责声明后、`HDA_SCREENSHOT` 冒烟时跳过弹窗；点“不再重复提醒”置 False 并保存；设置 → 浮层新增“启动提醒无边框模式”开关；弹窗截图 `build/borderless_reminder.png`。
+- 海克斯技能栏文案：`gamepanel._spell_row` 紧凑模式由“胜/选/益”改为两行 `胜率 xx.x% · 选取 xx.x%` + `收益率 +x.x%`；普通模式也改“收益率”；实测窄栏截图 `build/compact_spells_fixed.png`。
+- 低配性能审查：既有 25ms 轻节拍、`_lite`（≤12 线程/低配档）OCR 节流、FrameGate 差分门控、页面懒加载、数据单例缓存、QtMultimedia 已排除；本次把奖励领取也放后台线程；建议今晚低配测试前在 设置→性能 选“低配优先”。
+- 回归 45 项通过；打包冒烟 v1.6.0。
+- 交付：`release/HexVect_Windows_v1.6.0/HexVect/`、`release/HexVect_Windows_v1.6.0.zip`（74.2MB，SHA256 `6237B86A9CC39E419EB7A2D2D3B79C6B5C1FB21EC6CF78878929F7020AA63D98`）、`release/HexVect_Setup_1.6.0.exe`（55.7MB，SHA256 `30A2B343748A9E7A5DB9B4E2324ADDE0A920A7B349FA8AF121B274952B9585BC`）；`HexVect.exe` SHA256 `3FDD2DF1859BFF6354F2663C65C1F27732D34035B96070221099BDC650712021`。
+- 回退点：git 标签 `v1.5.2`、`v1.5.1`、`v1.5.0` … `v1.0.105`；对应目录版和 zip 都保留。
 
 ### 1.5.2（已完成）
 
@@ -486,7 +509,7 @@ E:\HaiDouAssistant
 不解析封包、不改客户端文件、不做反作弊对抗。不要删除用户数据目录
 %APPDATA%\HexVect，也不要直接删除 dist/release/_stale_builds。
 
-当前版本 1.5.2，当前任务是：
+当前版本 1.6.0，当前任务是：
 【在这里写你要它做的事】
 
 工作流程：

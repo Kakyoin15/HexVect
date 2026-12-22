@@ -61,6 +61,13 @@ def tier_of(delta: float, pool: list[float]) -> str:
 
 def main() -> int:
     OUT.mkdir(parents=True, exist_ok=True)
+    meta_path = OUT / "meta.json"
+    old_meta: dict = {}
+    try:
+        if meta_path.exists():
+            old_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        old_meta = {}
 
     print("[1/5] 官方 Data Dragon 版本与英雄/装备…")
     versions = get_json("https://ddragon.leagueoflegends.com/api/versions.json")
@@ -324,18 +331,36 @@ def main() -> int:
         p.write_text(json.dumps(obj, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
         print(f"      {name:24s} {p.stat().st_size/1024:8.1f} KB")
 
+    # 国服公告使用 26.x 版本号（如 26.24），而 Riot Data Dragon / 第三方统计源用 16.x；
+    # 两者是同一补丁，meta.patch 保持国服命名，避免界面显示不同步。
+    raw_patch = str(cur.get("patch") or ver)
+    cn_patch = "26." + raw_patch.split(".", 1)[1] if raw_patch.startswith("16.") else raw_patch
+    sources = [
+        s for s in (old_meta.get("sources") or [])
+        if isinstance(s, dict) and "veyra" not in str(s.get("name") or "").lower()
+    ]
+    if not sources:
+        sources = [
+            {"name": "Riot Data Dragon（官方）", "url": "https://ddragon.leagueoflegends.com/", "usage": "英雄中文名/称号/定位/攻击距离、装备中文名与价格标签"},
+        ]
+    sources.append({
+        "name": "veyra-assist 公开统计目录（第三方）",
+        "url": "https://veyra-assist.com/",
+        "usage": "海克斯与英雄的大乱斗胜率/选取率/分轮/组合样本；仅作参考统计，非官方数据",
+    })
     meta = {
-        "patch": cur.get("patch") or ver,
+        "patch": cn_patch,
+        "statPatch": raw_patch,
         "ddragon": ver,
         "dataDate": cur.get("dataDate"),
         "builtAt": time.strftime("%Y-%m-%d %H:%M:%S"),
-        "sources": [
-            {"name": "Riot Data Dragon（官方）", "url": "https://ddragon.leagueoflegends.com/", "usage": "英雄中文名/称号/定位/攻击距离、装备中文名与价格标签"},
-            {"name": "veyra-assist 公开统计目录（第三方）", "url": "https://veyra-assist.com/", "usage": "海克斯与英雄的大乱斗胜率/选取率/分轮/组合样本；仅作参考统计，非官方数据"},
-        ],
-        "disclaimer": "数据为第三方公开统计的离线快照，仅用于趋势参考。非 Riot 官方数据，不保证准确性。",
+        "sources": sources,
+        "disclaimer": old_meta.get("disclaimer") or "数据为第三方公开统计的离线快照，仅用于趋势参考。非 Riot 官方数据，不保证准确性。",
         "counts": {"champions": len(champions), "augments": len(augments), "heroDetails": len(details), "items": len(items)},
-        "aramkit": {"note": "aramkit.cn 的 /api/ 在 robots.txt 中为 Disallow，本工具不抓取；如需接入请使用其授权接口并在设置中填写。", "url": "https://aramkit.cn/zh-CN/rating"},
+        "aramkit": old_meta.get("aramkit") or {
+            "note": "仅用公开评级页交叉核对；/api/ 在 robots.txt 中为 Disallow，未抓取。",
+            "url": "https://aramkit.cn/zh-CN",
+        },
     }
 
     print("[5/5] 写出数据包…")

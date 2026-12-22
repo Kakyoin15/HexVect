@@ -490,6 +490,7 @@ class SettingsPage(QWidget):
             ("shop", "商店出装浮层", "按已选海克斯推荐四个页签"),
             ("game_panel", "局内左侧栏", "键位/召唤师技能推荐 + 套路与配套海克斯；选人右侧/对局内显示"),
             ("dock_outside", "悬浮窗外侧贴边", "窗口化时停靠游戏窗口外侧（同高自适应）；全屏/无留白改为左边缘标签悬停展开"),
+            ("borderless_reminder", "启动提醒无边框模式", "每次启动强提醒把游戏设为无边框；点“不再重复提醒”可关闭此开关"),
             ("post_game", "赛后浮层", "点赞与返回房间"),
             ("compact", "紧凑模式", "更小的卡片与更少的文字"),
             ("click_through", "点击穿透（推荐）", "浮层不拦截鼠标；关闭后可点击卡片"),
@@ -679,19 +680,7 @@ class SettingsPage(QWidget):
             vv.setWordWrap(True)
             grid.addWidget(vv, i, 1)
         sec.box.addLayout(grid)
-        dev = Label(("开发者模式：已开启" if self.s.dev_mode else f"v{paths.VERSION} · 点击 5 次开启开发者模式"),
-                    9, 400, T().text3)
-        dev.setCursor(Qt.CursorShape.PointingHandCursor)
-        count = {"n": 0}
-        def _dev_click():
-            count["n"] += 1
-            if count["n"] >= 5:
-                self.s.dev_mode = not self.s.dev_mode
-                self.s.save()
-                dev.setText("开发者模式：已开启" if self.s.dev_mode else f"v{paths.VERSION}")
-                toast("开发者模式已切换", 1600)
-        dev.mousePressEvent = lambda e: _dev_click()  # type: ignore[assignment]
-        sec.box.addWidget(dev)
+        # 公开版不提供“开发者模式”入口（旧版关于页隐藏的连点 5 次开关实际没有对应功能）
         sec.box.addWidget(HLine())
         sec.box.addWidget(Label("合规边界", 10, 600, T().text2))
         for line in (

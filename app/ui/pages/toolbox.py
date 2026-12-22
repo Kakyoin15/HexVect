@@ -1,7 +1,7 @@
 """工具箱：区域校准、OCR 自检、接口连通性、浮层预览、运行日志。"""
 from __future__ import annotations
 
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
@@ -39,7 +39,7 @@ class Row(QWidget):
 
 
 class _RewardSignals(QObject):
-    done = Signal(object, object, object)
+    done = Signal(object, object, object, object)
     fail = Signal(str)
 
 
@@ -53,8 +53,40 @@ class _RewardJob(QRunnable):
         try:
             from ...services import rewards
 
-            data = (rewards.loot_summary(self.client), rewards.missions(self.client), rewards.events(self.client))
+            data = (
+                rewards.loot_summary(self.client),
+                rewards.missions(self.client),
+                rewards.events(self.client),
+                rewards.reward_grants(self.client),
+            )
             self.sig.done.emit(*data)
+        except Exception as exc:  # noqa: BLE001
+            self.sig.fail.emit(str(exc))
+
+
+class _ClaimSignals(QObject):
+    done = Signal(int, str)
+    fail = Signal(str)
+
+
+class _ClaimJob(QRunnable):
+    """领取放后台线程，避免 LCU 慢时卡住工具箱/游戏界面。"""
+
+    def __init__(self, client, mission_id: str = "") -> None:
+        super().__init__()
+        self.client = client
+        self.mission_id = mission_id
+        self.sig = _ClaimSignals()
+
+    def run(self) -> None:
+        try:
+            from ...services import rewards
+
+            if self.mission_id:
+                n, msg = rewards.claim_mission_rewards(self.client, self.mission_id)
+            else:
+                n, msg = rewards.claim_all(self.client)
+            self.sig.done.emit(int(n or 0), str(msg or ""))
         except Exception as exc:  # noqa: BLE001
             self.sig.fail.emit(str(exc))
 
@@ -221,8 +253,8 @@ class ToolboxPage(QWidget):
         open_btn.clicked.connect(self._open_chests)
         head.addWidget(open_btn)
         p.box.addLayout(head)
-        p.box.addWidget(L("奖励/事件中心通过官方客户端本地接口领取；任务奖励由客户端自动发放，这里显示进度。"
-                          "只读与领取都在本机完成，不碰游戏内存。", 9, 400, T().text3))
+        p.box.addWidget(L("任务进度实时读取自客户端；「一键领取」会处理：可领任务奖励、待选奖励、事件/通行证、可兑换战利品。"
+                          "奖励实际发放由官方客户端确认，失败会如实提示；任务奖励若已由客户端自动发放，则只显示已完成。", 9, 400, T().text3))
 
         self.rw_loot = QHBoxLayout()
         self.rw_loot.setSpacing(6)
@@ -258,15 +290,26 @@ class ToolboxPage(QWidget):
         self.rw_chip.set_style("读取失败", "#BE5545", T().bg3)
         self.rw_event.setText(f"读取失败：{msg}")
 
-    def _on_rewards(self, summary, ms, ev) -> None:  # noqa: ANN001
+    def _on_rewards(self, summary, ms, ev, grants=None) -> None:  # noqa: ANN001
         self._refreshing = False
-        self._render_rewards(summary, ms, ev)
+        self._render_rewards(summary, ms, ev, grants or [])
 
-    def _render_rewards(self, summary, ms, ev) -> None:  # noqa: ANN001
+    def _render_rewards(self, summary, ms, ev, grants=None) -> None:  # noqa: ANN001
+        grants = list(grants or [])
         clear_layout(self.rw_loot)
         clear_layout(self.rw_mission_lay)
         chest = sum(x["count"] for x in summary if x["type"] == "CHEST")
-        self.rw_chip.set_style(f"{len(summary)} 类" + (f" · 宝箱 {chest}" if chest else ""),
+        claimable = [m for m in ms if m.get("claimable")]
+        pending = [m for m in ms if not m.get("done") and not m.get("claimable")]
+        done = [m for m in ms if m.get("done")]
+        chip_bits = [f"{len(summary)} 类"]
+        if chest:
+            chip_bits.append(f"宝箱 {chest}")
+        if claimable:
+            chip_bits.append(f"可领任务 {len(claimable)}")
+        if grants:
+            chip_bits.append(f"待选奖励 {len(grants)}")
+        self.rw_chip.set_style(" · ".join(chip_bits),
                                T().accent, T().accent_soft)
         for item in summary[:6]:
             chip = Chip(f"{item['type_cn']} {item['count']}", T().text2, T().bg3, size=11)
@@ -274,39 +317,54 @@ class ToolboxPage(QWidget):
             self.rw_loot.addWidget(chip)
         self.rw_loot.addStretch(1)
 
-        pending = [m for m in ms if not m["done"]]
-        done = len(ms) - len(pending)
         head_row = QWidget()
         hl = QHBoxLayout(head_row)
         hl.setContentsMargins(0, 2, 0, 2)
         hl.setSpacing(6)
-        hl.addWidget(L(f"任务与进度", 12, 600, T().text2))
+        hl.addWidget(L("任务与进度", 12, 600, T().text2))
         c1 = Chip(f"进行中 {len(pending)}", T().text3, T().bg3, size=10)
         c1.setFixedHeight(24)
-        c2 = Chip(f"已完成 {done}", T().accent, T().accent_soft, size=10)
+        c2 = Chip(f"可领取 {len(claimable) + len(grants)}", T().accent, T().accent_soft, size=10)
         c2.setFixedHeight(24)
+        c3 = Chip(f"已完成 {len(done)}", T().text3, T().bg3, size=10)
+        c3.setFixedHeight(24)
         hl.addWidget(c1)
         hl.addWidget(c2)
+        hl.addWidget(c3)
         hl.addStretch(1)
         self.rw_mission_lay.addWidget(head_row)
 
-        for m in pending[:6]:
+        show = (claimable + pending)[:8]
+        for m in show:
             box = QWidget()
             bl = QVBoxLayout(box)
-            bl.setContentsMargins(0, 2, 0, 4)
+            bl.setContentsMargins(0, 2, 0, 5)
             bl.setSpacing(2)
             trow = QHBoxLayout()
             trow.setSpacing(5)
-            title = Label(m.get("desc") or m.get("name") or "任务", 11, 500, T().text)
+            title = Label(m.get("title") or m.get("desc") or m.get("name") or "任务", 11, 500, T().text)
             title.setWordWrap(True)
             trow.addWidget(title, 1)
-            c = Chip("进行中", T().text3, T().bg3, size=9)
-            c.setFixedHeight(22)
-            trow.addWidget(c)
+            if m.get("claimable"):
+                c = Chip("可领取", T().accent, T().accent_soft, size=9)
+                c.setFixedHeight(22)
+                trow.addWidget(c)
+                btn = QPushButton("领取")
+                btn.setFixedHeight(24)
+                btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                btn.clicked.connect(lambda _=False, mid=m.get("id"): self._claim_mission(mid))
+                trow.addWidget(btn)
+            else:
+                c = Chip("进行中", T().text3, T().bg3, size=9)
+                c.setFixedHeight(22)
+                trow.addWidget(c)
             bl.addLayout(trow)
+            if m.get("desc") and m.get("desc") != title.text():
+                d = Label(m["desc"], 9, 400, T().text3)
+                d.setWordWrap(True)
+                bl.addWidget(d)
             objs = m.get("objectives") or []
-            if objs:
-                ob = objs[0]
+            for ob in objs:
                 text = ob.get("desc") or "进度"
                 cur, total = int(ob.get("cur") or 0), int(ob.get("total") or 0)
                 line = QHBoxLayout()
@@ -314,33 +372,79 @@ class ToolboxPage(QWidget):
                 line.addWidget(Label(text, 10, 400, T().text3), 1)
                 line.addWidget(Label(f"{cur}/{total}" if total else f"{cur}", 10, 500, T().text2, numeric=True))
                 bl.addLayout(line)
-                bar = QProgressBar()
-                bar.setRange(0, max(1, total))
-                bar.setValue(min(cur, max(1, total)))
-                bar.setTextVisible(False)
-                bar.setFixedHeight(4)
-                bar.setStyleSheet(
-                    f"QProgressBar{{background:{T().bg3};border:none;border-radius:2px;}}"
-                    f"QProgressBar::chunk{{background:{T().accent};border-radius:2px;}}")
-                bl.addWidget(bar)
+                if total:
+                    bar = QProgressBar()
+                    bar.setRange(0, max(1, total))
+                    bar.setValue(min(cur, max(1, total)))
+                    bar.setTextVisible(False)
+                    bar.setFixedHeight(4)
+                    bar.setStyleSheet(
+                        f"QProgressBar{{background:{T().bg3};border:none;border-radius:2px;}}"
+                        f"QProgressBar::chunk{{background:{T().accent};border-radius:2px;}}")
+                    bl.addWidget(bar)
             if m.get("rewards"):
                 bl.addWidget(Label("奖励：" + " / ".join(m["rewards"]), 9, 400, T().text3))
             self.rw_mission_lay.addWidget(box)
 
-        if not pending:
-            self.rw_mission_lay.addWidget(L("· 没有进行中的任务", 9, 400, T().text3))
+        if not show:
+            self.rw_mission_lay.addWidget(L("· 没有进行中或可领取的任务", 9, 400, T().text3))
+        elif len(claimable) + len(pending) > len(show):
+            self.rw_mission_lay.addWidget(L(f"· 另有 {len(claimable) + len(pending) - len(show)} 个任务未展开", 9, 400, T().text3))
+
+        tail_bits: List[str] = []
         if ev:
             names = "；".join(f"{e['name']}（至 {e['end'][:10]}）" for e in ev[:2])
-            self.rw_event.setText("事件：" + names)
+            tail_bits.append("事件：" + names)
         else:
-            self.rw_event.setText("事件：当前没有进行中的通行证")
+            tail_bits.append("事件：当前没有进行中的通行证")
+        if grants:
+            gnames = " / ".join(str(g.get("name") or "待选奖励") for g in grants[:2])
+            tail_bits.append(f"待选奖励：{gnames}" + (f" 等 {len(grants)} 项" if len(grants) > 2 else ""))
+        self.rw_event.setText("　".join(tail_bits))
 
     def _claim_all(self) -> None:
-        from ...services import rewards
+        if getattr(self, "_claiming", False):
+            return
+        client = self.session.client
+        if client is None:
+            from ..widgets import toast
+
+            toast("未连接客户端")
+            return
+        self._claiming = True
+        self.rw_chip.set_style("领取中…", T().text3, T().bg3)
+        job = _ClaimJob(client)
+        job.sig.done.connect(self._on_claim_done)
+        job.sig.fail.connect(self._on_claim_fail)
+        QThreadPool.globalInstance().start(job)
+
+    def _claim_mission(self, mid: str) -> None:
+        if getattr(self, "_claiming", False):
+            return
+        client = self.session.client
+        if client is None:
+            from ..widgets import toast
+
+            toast("未连接客户端")
+            return
+        self._claiming = True
+        job = _ClaimJob(client, str(mid or ""))
+        job.sig.done.connect(self._on_claim_done)
+        job.sig.fail.connect(self._on_claim_fail)
+        QThreadPool.globalInstance().start(job)
+
+    def _on_claim_done(self, _n: int, msg: str) -> None:
         from ..widgets import toast
 
-        n, msg = rewards.claim_all(self.session.client)
-        toast(msg, 3200)
+        self._claiming = False
+        toast(msg, 3600)
+        self._refresh_rewards()
+
+    def _on_claim_fail(self, msg: str) -> None:
+        from ..widgets import toast
+
+        self._claiming = False
+        toast(f"领取失败：{msg}", 3200)
         self._refresh_rewards()
 
     def _open_chests(self) -> None:

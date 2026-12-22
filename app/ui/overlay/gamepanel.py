@@ -397,14 +397,15 @@ class GameSideOverlay(OverlayWindow):
             color = T().text3
         else:
             if compact:
+                # 窄栏也要完整显示“胜率/选取/收益率”和百分号，宁可换成两行也不缩写成“益”
                 metrics = (
-                    f"胜{float(row.get('wr')) * 100:.1f}  选{float(row.get('pr') or 0) * 100:.1f}"
-                    f"  益{float(row.get('ret') or 0) * 100:+.1f}%"
+                    f"胜率 {float(row.get('wr')) * 100:.1f}% · 选取 {float(row.get('pr') or 0) * 100:.1f}%\n"
+                    f"收益率 {float(row.get('ret') or 0) * 100:+.1f}%"
                 )
             else:
                 metrics = (
                     f"胜率 {fmt_pct(row.get('wr'), 1)}  ·  选取 {fmt_pct(row.get('pr'), 1)}"
-                    f"  ·  收益 {float(row.get('ret') or 0) * 100:+.1f}%"
+                    f"  ·  收益率 {float(row.get('ret') or 0) * 100:+.1f}%"
                 )
             # 首选亮色（白/浅青），其余灰字，避免所有推荐项看起来一样重。
             color = T().text if first else T().text3

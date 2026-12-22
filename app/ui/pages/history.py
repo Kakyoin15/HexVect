@@ -779,7 +779,9 @@ class HistoryPage(QWidget):
             vision = sum(int(p.get("vision") or 0) for p in group)
             ws = self._col_widths()
             stats = f"击杀 {kills} · 经济 {fmt_num(goldsum)} · 推塔 {turret} · 视野 {vision}"
-            block.addWidget(self._header_row(ws, title, team, stats), 0, Qt.AlignmentFlag.AlignLeft)
+            # 不能加 AlignLeft：否则表头 Panel 按 sizeHint 收缩，不再与玩家行同宽，
+            # 表头文字和下面的伤害/承伤/经济/装备列就会错位。
+            block.addWidget(self._header_row(ws, title, team, stats))
             team_players = [p for p in players if p.get("team") == team]
             tmaxes = dict(maxes)
             if team_players:
@@ -849,12 +851,17 @@ class HistoryPage(QWidget):
         if stats:
             cl.addWidget(ElideLabel(stats, 8, 400, T().text3, numeric=True), 1)
         h.addWidget(cell)
-        for i, name in enumerate(("伤害", "承伤", "经济", "装备")):
+        for i, name in enumerate(("伤害", "承伤", "经济")):
             lb = Label(name, 9, 400, T().text3)
             lb.setFixedWidth(ws[i + 1])
             lb.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             h.addWidget(lb)
-        h.addStretch(1)
+        # 装备列和玩家行一样吃剩余宽度并右对齐，表头“装备”才会正好在图标上方
+        eq = Label("装备", 9, 400, T().text3)
+        eq.setMinimumWidth(ws[4])
+        eq.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        eq.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        h.addWidget(eq, 1)
         return w
 
     def _player_row(self, p: Dict[str, Any], maxes: Dict[str, int], tag: str = "",
@@ -949,7 +956,8 @@ class HistoryPage(QWidget):
     def _val(text: str, width: int, gold: bool = False) -> Label:
         lb = Label(text, 10, 600 if gold else 500, GOLD if gold else T().text2, numeric=True)
         lb.setFixedWidth(width)
-        lb.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        # 与表头“伤害/承伤/经济”保持同一右对齐基准；旧版这里用 AlignCenter 会错位
+        lb.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         return lb
 
     # ------------------------------------------------------------ 状态 / 查询

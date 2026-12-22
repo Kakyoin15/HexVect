@@ -151,6 +151,14 @@ def main() -> int:
             flag.write_text("accepted", encoding="utf-8")
         except Exception:  # noqa: BLE001
             pass
+    # 启动强提醒：游戏要设为无边框模式（截图/自动化冒烟时跳过，避免阻塞）
+    if getattr(settings.overlay, "borderless_reminder", True) and not os.environ.get("HDA_SCREENSHOT"):
+        try:
+            from .ui.dialogs.borderless import BorderlessReminderDialog
+
+            BorderlessReminderDialog(settings).exec()
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
     settings.first_run = False
     settings.save()
 

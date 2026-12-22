@@ -1117,12 +1117,20 @@ def check_shop_groups_and_synergy() -> None:
     assert len(ids) == len(set(ids)), "core item duplicated across groups"
     # 没选海克斯时不能拿“全英雄通用联动”硬凑联动页
     assert not (builds.get("synergy") or []), "no picked augment -> no fake synergy"
-    # 选一个与该英雄有 itemLinks 的海克斯，联动页必须只显示与它相关的装备
+    # 选一个与该英雄有有效 itemLinks 的海克斯，联动页必须只显示与它相关的装备
+    # （不同版本统计快照里首个 itemLink 可能因样本/装备过滤而不可用，逐个找有效项）
     links = ds.detail(10).get("itemLinks") or []
-    aug_ids = [int(l.get("aug") or 0) for l in links if l.get("aug")]
+    aug_ids = []
+    for l in links:
+        aid = int(l.get("aug") or 0)
+        if aid and aid not in aug_ids:
+            aug_ids.append(aid)
     assert aug_ids, "dataset has no itemLinks for champion 10"
-    synergy_builds = rec.item_builds(PickState(champion_id=10, stage=2, picked=[aug_ids[0]]))
-    synergy = synergy_builds.get("synergy") or []
+    synergy = []
+    for aid in aug_ids:
+        synergy = rec.item_builds(PickState(champion_id=10, stage=2, picked=[aid])).get("synergy") or []
+        if synergy:
+            break
     assert synergy, "picked augment synergy is empty"
     assert all(r.get("sub", "").startswith("联动") for r in synergy), [r.get("sub") for r in synergy]
     sids = [int(r.get("id") or 0) for r in synergy]
@@ -1218,6 +1226,179 @@ def check_champ_identity_fallback() -> None:
     assert parsed["my_team"][1]["name"] == "队友B#12345"
 
 
+def check_automation_defaults_off() -> None:
+    """首次启动自动化必须全部关闭（与 README 风险须知一致），且不得再被旧迁移强制打开。"""
+    from app.core.config import AutomationSettings, Settings
+
+    a = AutomationSettings()
+    assert not any((a.enabled, a.auto_accept, a.auto_honor, a.auto_play_again)), a
+    s = Settings()
+    assert not any((s.automation.enabled, s.automation.auto_accept, s.automation.auto_honor, s.automation.auto_play_again))
+    # 旧配置全关：保持全关（旧版本会错误迁移成全部开启）
+    s2 = Settings.from_dict({"automation": {"enabled": False, "auto_accept": False, "auto_honor": False, "auto_play_again": False}})
+    assert not any((s2.automation.enabled, s2.automation.auto_accept, s2.automation.auto_honor, s2.automation.auto_play_again))
+    # 总开关开着但子项全关：不再被强制改成全开
+    s3 = Settings.from_dict({"automation": {"enabled": True, "auto_accept": False, "auto_honor": False, "auto_play_again": False}})
+    assert s3.automation.enabled and not any((s3.automation.auto_accept, s3.automation.auto_honor, s3.automation.auto_play_again))
+    # 用户显式开启时正常保留
+    s4 = Settings.from_dict({"automation": {"enabled": True, "auto_accept": True, "auto_honor": True, "auto_play_again": True}})
+    assert all((s4.automation.enabled, s4.automation.auto_accept, s4.automation.auto_honor, s4.automation.auto_play_again))
+
+
+def check_dev_mode_hidden() -> None:
+    """公开版设置页不应再出现隐藏的“开发者模式”入口。"""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    txt = (root / "app" / "ui" / "pages" / "settings.py").read_text(encoding="utf-8")
+    assert "点击 5 次开启开发者模式" not in txt
+    assert "开发者模式：已开启" not in txt
+    assert "dev_mode" not in txt.replace("旧版关于页隐藏的连点 5 次开关实际没有对应功能", "")
+
+
+def check_dataset_snapshot_current() -> None:
+    """数据包需跟到当前公开统计快照（2026-12-20，26.24 / DDragon 16.24.1）。"""
+    from app.services.dataset import get_dataset
+
+    ds = get_dataset()
+    meta = ds.meta or {}
+    assert meta.get("patch") == "26.24", meta.get("patch")
+    assert meta.get("ddragon") == "16.24.1", meta.get("ddragon")
+    assert str(meta.get("dataDate") or "") >= "2026-12-20", meta.get("dataDate")
+    counts = meta.get("counts") or {}
+    assert int(counts.get("champions") or 0) >= 170 and int(counts.get("augments") or 0) >= 230, counts
+    assert ds.champ(157) and ds.champ(157).get("wr") is not None
+    assert len(ds.augments) >= 230
+
+
+def check_rewards_missions_and_claims() -> None:
+    """任务进度（多目标）、SELECT_REWARDS 任务领取、lol-rewards 待选奖励、事件领取。"""
+    from app.services import rewards
+
+    class Client:
+        def __init__(self):
+            self.puts = []
+            self.posts = []
+            self.gets = []
+
+        def get(self, path, timeout=1.6):
+            self.gets.append(path)
+            if path == "/lol-missions/v1/missions":
+                return [
+                    {
+                        "id": "m1", "status": "IN_PROGRESS", "title": "每日首胜",
+                        "objectives": [
+                            {"description": "完成 3 场对局", "progress": {"currentProgress": 1, "totalCount": 3}},
+                            {"description": "赢得 2 场", "progress": {"currentProgress": 0, "totalCount": 2}},
+                        ],
+                        "rewards": [{"description": "蓝色精粹 50", "rewardGroup": "x"}],
+                    },
+                    {
+                        "id": "m2", "status": "SELECT_REWARDS", "title": "周任务",
+                        "rewardStrategy": {"selectMaxGroupCount": 1},
+                        "rewardGroup": "grp-a", "rewardGroupSelected": False,
+                        "rewards": [
+                            {"rewardGroup": "grp-a", "description": "海克斯宝箱", "rewardGroupSelected": False},
+                            {"rewardGroup": "grp-b", "description": "钥匙", "rewardGroupSelected": False},
+                        ],
+                    },
+                    {"id": "m3", "status": "CLAIMED", "title": "已完成", "rewards": [{"description": "已发"}]},
+                ]
+            if path.startswith("/lol-rewards/v1/grants"):
+                return [{
+                    "info": {"id": "grant-1", "rewardGroupId": "rg-1", "status": "PENDING_SELECTION"},
+                    "rewardGroup": {
+                        "id": "rg-1", "localizations": {"zh_CN": "海克斯宝箱"},
+                        "selectionStrategyConfig": {"minSelectionsAllowed": 1, "maxSelectionsAllowed": 1},
+                        "rewards": [
+                            {"id": "r1", "itemId": "1", "itemType": "CHEST", "quantity": 1},
+                            {"id": "r2", "itemId": "2", "itemType": "KEY", "quantity": 1},
+                        ],
+                    },
+                }]
+            if path == "/lol-event-hub/v1/events":
+                return [{"eventId": "ev1", "eventInfo": {"eventName": "通行证", "unclaimedRewardCount": 2, "endDate": "2027-01-01T00:00:00Z"}}]
+            if path == "/lol-loot/v1/player-loot-map":
+                return {}
+            if path == "/lol-loot/v1/player-loot":
+                return []
+            return None
+
+        def put(self, path, body=None, timeout=2.0):
+            self.puts.append((path, body))
+            return True, {}
+
+        def post(self, path, body=None, timeout=2.0):
+            self.posts.append((path, body))
+            return True, {}
+
+    c = Client()
+    ms = rewards.missions(c)
+    by_id = {m["id"]: m for m in ms}
+    assert ms[0]["id"] == "m2" and by_id["m2"]["claimable"] is True, ms
+    assert by_id["m1"]["progress"] == "1/3 · 0/2" and len(by_id["m1"]["objectives"]) == 2, by_id["m1"]
+    assert by_id["m1"]["done"] is False and by_id["m1"]["claimable"] is False
+    assert by_id["m3"]["done"] is True and by_id["m3"]["claimed"] is True
+
+    grants = rewards.reward_grants(c)
+    assert len(grants) == 1 and grants[0]["name"] == "海克斯宝箱" and grants[0]["maxSelections"] == 1, grants
+
+    n, msg = rewards.claim_all(c)
+    assert n == 4, (n, msg)  # 任务 1 + 奖励 1 + 事件 2
+    assert ("/lol-missions/v1/player/m2", {"rewardGroups": ["grp-a"]}) in c.puts, c.puts
+    assert any(p == "/lol-rewards/v1/grants/grant-1/select"
+               and b == {"grantId": "grant-1", "rewardGroupId": "rg-1", "selections": ["r1"]}
+               for p, b in c.posts), c.posts
+    assert any(p == "/lol-event-hub/v1/events/ev1/reward-track/claim-all" for p, _ in c.posts), c.posts
+    assert "任务 1" in msg and "奖励 1" in msg and "事件 2" in msg, msg
+
+    n2, msg2 = rewards.claim_mission_rewards(c, "m2")
+    assert n2 == 1 and "已领取" in msg2, msg2
+
+
+def check_home_recent_and_alignment_ui_source() -> None:
+    """首页最近战绩不再显示无标签伤害数字；详情表头/数值同列对齐；无边框提醒与技能文案。"""
+    from pathlib import Path
+    from types import SimpleNamespace
+    from app.services.history import is_mvp_record
+
+    root = Path(__file__).resolve().parent.parent
+    home = (root / "app" / "ui" / "pages" / "home.py").read_text(encoding="utf-8")
+    assert 'rec.damage' not in home, "首页最近战绩不应再显示伤害数字"
+    assert "is_mvp_record(rec" in home and 'Chip("MVP"' in home
+
+    # MVP 判定：胜方综合评分最高者是本人 → True；输方最佳/数据不足 → False
+    def p(puuid, team, dmg, k=0, a=0, d=0, champ=1):
+        return {"puuid": puuid, "team": team, "damage": dmg, "kills": k, "assists": a,
+                "deaths": d, "champion": champ, "name": puuid}
+
+    rec_win = SimpleNamespace(players=[p("me", 1, 9000), p("t1", 1, 3000), p("e1", 2, 8000)],
+                              me_puuid="me", win=True, champion_id=1)
+    assert is_mvp_record(rec_win) is True
+    rec_not = SimpleNamespace(players=[p("me", 1, 2000), p("t1", 1, 9000), p("e1", 2, 8000)],
+                              me_puuid="me", win=True, champion_id=1)
+    assert is_mvp_record(rec_not) is False
+    rec_lose = SimpleNamespace(players=[p("me", 1, 9000), p("e1", 2, 5000), p("e2", 2, 8000)],
+                               me_puuid="me", win=False, champion_id=1)
+    assert is_mvp_record(rec_lose) is False
+    assert is_mvp_record(SimpleNamespace(players=[], me_puuid="", win=True, champion_id=1)) is False
+
+    hist = (root / "app" / "ui" / "pages" / "history.py").read_text(encoding="utf-8")
+    assert "block.addWidget(self._header_row(ws, title, team, stats))" in hist, "表头不能 AlignLeft 收缩"
+    assert "lb.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)" in hist
+
+    main = (root / "app" / "main.py").read_text(encoding="utf-8")
+    assert "BorderlessReminderDialog" in main
+    dlg = (root / "app" / "ui" / "dialogs" / "borderless.py").read_text(encoding="utf-8")
+    assert "不再重复提醒" in dlg and "borderless_reminder = False" in dlg
+    st = (root / "app" / "ui" / "pages" / "settings.py").read_text(encoding="utf-8")
+    assert "borderless_reminder" in st
+    gp = (root / "app" / "ui" / "overlay" / "gamepanel.py").read_text(encoding="utf-8")
+    assert 'f"胜率 {float(row.get(\'wr\')) * 100:.1f}% · 选取 ' in gp, "窄栏技能文案缺少完整词/百分号"
+    assert "收益率 {float(row.get('ret') or 0) * 100:+.1f}%" in gp
+    assert 'f"胜{float(row.get(\'wr\')) * 100:.1f}' not in gp, "旧的缩写‘胜/选/益’应已移除"
+
+
 def main() -> int:
     check_overlay_policy()
     check_shop_text_detection()
@@ -1242,6 +1423,11 @@ def main() -> int:
     check_manual_honor_and_auto_return()
     check_no_video_easter_egg()
     check_brand_no_old_subtitle()
+    check_automation_defaults_off()
+    check_dev_mode_hidden()
+    check_dataset_snapshot_current()
+    check_rewards_missions_and_claims()
+    check_home_recent_and_alignment_ui_source()
     check_prepare_champ_select()
     check_dock_layout()
     check_gamepanel_and_playstyles()

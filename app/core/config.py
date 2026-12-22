@@ -80,15 +80,17 @@ class OverlaySettings:
     hotkey_aug: str = "Alt+1"
     hotkey_shop: str = "Alt+2"
     hotkey_damage: str = "Alt+3"
+    borderless_reminder: bool = True     # 启动时强提醒把游戏设为无边框模式
 
 
 @dataclass
 class AutomationSettings:
-    enabled: bool = True                 # 默认开启，用户可随时关闭
-    auto_accept: bool = True
-    auto_honor: bool = True
+    # 与 README「风险须知」/ docs/SAFETY.md 保持一致：首次启动全部关闭，由用户逐项开启。
+    enabled: bool = False
+    auto_accept: bool = False
+    auto_honor: bool = False
     honor_strategy: str = "teammate"     # teammate | mvp | none
-    auto_play_again: bool = True         # 赛后自动返回房间
+    auto_play_again: bool = False        # 赛后自动返回房间
     accept_delay_ms: int = 300
     queue_delay_ms: int = 2500
     only_when_visible: bool = True       # 仅在前台/游戏窗口存在时动作
@@ -219,15 +221,9 @@ class Settings:
         if obj.theme_mode in ("dark", "light") and (pal is None or pal.mode != obj.theme_mode):
             same = [k for k, v in PALETTES.items() if v.mode == obj.theme_mode]
             obj.palette = same[0] if same else obj.palette
-        # 旧版本总开关与子项不同步（开着总开关但四项全关）→ 按"总开关=全选"修正一次
-        a = obj.automation
-        if not getattr(obj, "automation_defaults_v2", False):
-            # 1.0.62 起自动化默认开启；旧配置若全关，迁移一次
-            if not a.enabled and not any((a.auto_accept, a.auto_honor, a.auto_play_again)):
-                a.enabled = a.auto_accept = a.auto_honor = a.auto_play_again = True
-            obj.automation_defaults_v2 = True
-        if a.enabled and not any((a.auto_accept, a.auto_honor, a.auto_play_again)):
-            a.auto_accept = a.auto_honor = a.auto_play_again = True
+        # 不再做“默认全关 → 迁移成全部开启”的旧迁移：是否开启完全尊重用户/新默认（全关），
+        # 避免 README 写着默认关闭、程序却偷偷把自动化打开。
+        obj.automation_defaults_v2 = True
         return obj
 
     def save(self) -> None:
@@ -259,17 +255,6 @@ class Settings:
             if not hasattr(obj, part):
                 return default
             obj = getattr(obj, part)
-        # 旧版本总开关与子项不同步（开着总开关但四项全关）→ 按"总开关=全选"修正一次
-        if obj is not self:
-            return obj
-        a = obj.automation
-        if not getattr(obj, "automation_defaults_v2", False):
-            # 1.0.62 起自动化默认开启；旧配置若全关，迁移一次
-            if not a.enabled and not any((a.auto_accept, a.auto_honor, a.auto_play_again)):
-                a.enabled = a.auto_accept = a.auto_honor = a.auto_play_again = True
-            obj.automation_defaults_v2 = True
-        if a.enabled and not any((a.auto_accept, a.auto_honor, a.auto_play_again)):
-            a.auto_accept = a.auto_honor = a.auto_play_again = True
         return obj
 
     def set(self, dotted: str, value: Any) -> None:

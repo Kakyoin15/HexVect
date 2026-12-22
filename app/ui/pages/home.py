@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
 from ...core.config import PERF_PROFILES, Settings
 from ...core.theme import RARITY_CN, RARITY_COLORS, wr_color
 from ...services.dataset import get_dataset
-from ...services.history import get_history
+from ...services.history import get_history, is_mvp_record
 from ..icons import get_icons
 from ...services.session import PHASE_CN, GameSession
 
@@ -312,7 +312,10 @@ class HomePage(QWidget):
             res.setFixedWidth(34)
             row.addWidget(res)
             row.addWidget(Label(f"{rec.kills}/{rec.deaths}/{rec.assists}", 10, 500, T().text2, numeric=True))
-            row.addWidget(Label(f"{rec.damage:,}".replace(",", " "), 9, 400, T().text3, numeric=True))
+            # 不再显示无标签的伤害数字；只在该局自己是胜方最佳时标注 MVP
+            is_mvp = is_mvp_record(rec, getattr(self.session, "_puuid", ""))
+            if is_mvp:
+                row.addWidget(Chip("MVP", "#E7B04A", "rgba(231,176,74,0.16)", size=8))
             row.addStretch(1)
             row.addWidget(Label(_ago(rec.ts), 9, 400, T().text3, numeric=True))
             p.box.addLayout(row)

@@ -78,6 +78,23 @@ class MatchRecord:
         return d
 
 
+def is_mvp_record(rec: MatchRecord, my_puuid: str = "") -> bool:
+    """该局记录里的本人是否是胜方综合评分最高者（首页最近战绩标 MVP 用）。"""
+    players = rec.players or []
+    if len(players) < 3:
+        return False
+    puuid = (rec.me_puuid or my_puuid or "").strip()
+    me = next((p for p in players if puuid and p.get("puuid") == puuid), None)
+    if me is None:
+        me = next((p for p in players if int(p.get("team") or 0) == 1
+                   and int(p.get("champion") or 0) == int(rec.champion_id or 0)), None)
+    winners = [p for p in players if int(p.get("team") or 0) == (1 if rec.win else 2)]
+    if me is None or not winners:
+        return False
+    best = max(winners, key=player_score)
+    return bool(me.get("puuid") and me.get("puuid") == best.get("puuid"))
+
+
 class HistoryStore:
     def __init__(self, ds: Optional[Dataset] = None) -> None:
         self.ds = ds or get_dataset()
