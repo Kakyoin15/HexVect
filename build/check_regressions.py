@@ -1384,19 +1384,89 @@ def check_home_recent_and_alignment_ui_source() -> None:
     assert is_mvp_record(SimpleNamespace(players=[], me_puuid="", win=True, champion_id=1)) is False
 
     hist = (root / "app" / "ui" / "pages" / "history.py").read_text(encoding="utf-8")
-    assert "block.addWidget(self._header_row(ws, title, team, stats))" in hist, "表头不能 AlignLeft 收缩"
+    assert "block.addWidget(self._team_summary(title, team, stats))" in hist, "队伍汇总应单独整行显示"
+    assert "block.addWidget(self._header_row(ws))" in hist, "表头不能 AlignLeft 收缩"
+    assert "ElideLabel(stats" not in hist, "队伍汇总不应再用省略号截断"
     assert "lb.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)" in hist
+    # 海克斯图标：过滤 0 占位 + 悬浮提示名称
+    assert 'ic.setToolTip(f"海克斯：{nm}"' in hist and "_valid_aug_ids" in hist
+    from app.services.history import record_from_match_history
+    fake_game = {
+        "gameId": 1, "gameCreation": 1700000000000, "gameDuration": 600,
+        "participantIdentities": [{"participantId": 1, "player": {"puuid": "me", "gameName": "我", "tagLine": "1"}}],
+        "participants": [{
+            "participantId": 1, "championId": 157, "teamId": 100, "spell1Id": 4, "spell2Id": 7,
+            "stats": {"win": True, "kills": 1, "deaths": 2, "assists": 3, "totalDamageDealtToChampions": 1000,
+                      "playerAugment1": 2072, "playerAugment2": 0, "playerAugment3": 0, "item0": 1001},
+        }],
+    }
+    rec_fake = record_from_match_history(fake_game, "me")
+    assert rec_fake is not None and rec_fake.augments == [2072], rec_fake.augments if rec_fake else None
+
+    tb = (root / "app" / "ui" / "pages" / "toolbox.py").read_text(encoding="utf-8")
+    assert "开启宝箱" not in tb and "def open_chests" not in (root / "app" / "services" / "rewards.py").read_text(encoding="utf-8")
+    assert "第 1 选白银偏多" not in tb
+    assert "AUG_ODDS" in tb and "_odds_stage_seg" in tb and "_odds_rarity_seg" in tb and "Segmented(" in tb
+    assert "60.7" in tb and "27.8" in tb
+
+    home = (root / "app" / "ui" / "pages" / "home.py").read_text(encoding="utf-8")
+    assert 'grid.addWidget(_cell("总开关"' in home and "pos = i + 1" in home
+    assert "breakpoint=1200" in home
+    assert 'trust_chip = Chip("不注入 · 不读内存", "#3FBF8F", "#173F33", size=11)' in home
+    assert 'T().accent_soft, size=10)' in home and "chip.setFixedHeight(28)" in home
+
+    mw = (root / "app" / "ui" / "main_window.py").read_text(encoding="utf-8")
+    assert "def _hotkey_card" in mw and "def sync_hotkey_card" in mw and "h >= 960" in mw
+    assert "悬浮窗快捷键" in mw
+
+    wd = (root / "app" / "ui" / "widgets.py").read_text(encoding="utf-8")
+    assert "setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)" in wd
+    st = (root / "app" / "ui" / "pages" / "settings.py").read_text(encoding="utf-8")
+    assert "setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)" in st
+    assert "borderless_reminder" in st
 
     main = (root / "app" / "main.py").read_text(encoding="utf-8")
     assert "BorderlessReminderDialog" in main
     dlg = (root / "app" / "ui" / "dialogs" / "borderless.py").read_text(encoding="utf-8")
     assert "不再重复提醒" in dlg and "borderless_reminder = False" in dlg
-    st = (root / "app" / "ui" / "pages" / "settings.py").read_text(encoding="utf-8")
-    assert "borderless_reminder" in st
     gp = (root / "app" / "ui" / "overlay" / "gamepanel.py").read_text(encoding="utf-8")
     assert 'f"胜率 {float(row.get(\'wr\')) * 100:.1f}% · 选取 ' in gp, "窄栏技能文案缺少完整词/百分号"
     assert "收益率 {float(row.get('ret') or 0) * 100:+.1f}%" in gp
     assert 'f"胜{float(row.get(\'wr\')) * 100:.1f}' not in gp, "旧的缩写‘胜/选/益’应已移除"
+
+
+def check_auto_accept_toast_once() -> None:
+    """同一次 ReadyCheck 只自动接受并提示一次；阶段切回（重置标记）后才再次提示。"""
+    from app.services.session import GameSession
+
+    class Client:
+        def __init__(self):
+            self.accepts = 0
+
+        def ready_check(self):
+            return {"state": "InProgress"}
+
+        def accept_ready_check(self):
+            self.accepts += 1
+            return True, {}
+
+    c = Client()
+    toasts = []
+    logs = []
+    obj = types.SimpleNamespace(
+        client=c,
+        s=types.SimpleNamespace(automation=types.SimpleNamespace(enabled=True, auto_accept=True, accept_delay_ms=0)),
+        _ready_accepted=False,
+        toast=types.SimpleNamespace(emit=toasts.append),
+        log=types.SimpleNamespace(emit=lambda *a: logs.append(a)),
+        _sleep=lambda ms: None,
+    )
+    for _ in range(5):
+        GameSession._automate(obj, "ReadyCheck")
+    assert c.accepts == 1 and toasts == ["已自动接受对局"], (c.accepts, toasts)
+    obj._ready_accepted = False  # 模拟阶段离开再进入 ReadyCheck
+    GameSession._automate(obj, "ReadyCheck")
+    assert c.accepts == 2 and len(toasts) == 2, (c.accepts, toasts)
 
 
 def main() -> int:
@@ -1428,6 +1498,7 @@ def main() -> int:
     check_dataset_snapshot_current()
     check_rewards_missions_and_claims()
     check_home_recent_and_alignment_ui_source()
+    check_auto_accept_toast_once()
     check_prepare_champ_select()
     check_dock_layout()
     check_gamepanel_and_playstyles()

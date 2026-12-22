@@ -85,6 +85,36 @@ class AugmentRow(QWidget):
         lay.addWidget(wr)
 
 
+class AutoGrid(QWidget):
+    """指标卡网格：宽屏一行 4 个，窄屏自动折成 2x2，避免最小窗口时横向被裁掉。"""
+
+    def __init__(self, items, spacing: int = 12, breakpoint: int = 980,
+                 cols_wide: int = 4, cols_narrow: int = 2, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._items = list(items)
+        self._cols_wide = max(1, cols_wide)
+        self._cols_narrow = max(1, cols_narrow)
+        self._breakpoint = breakpoint
+        self._cols = 0
+        self._grid = QGridLayout(self)
+        self._grid.setContentsMargins(0, 0, 0, 0)
+        self._grid.setSpacing(spacing)
+        self._relayout(self._cols_wide)
+
+    def resizeEvent(self, e):  # noqa: ANN001
+        super().resizeEvent(e)
+        cols = self._cols_wide if self.width() >= self._breakpoint else self._cols_narrow
+        if cols != self._cols:
+            self._relayout(cols)
+
+    def _relayout(self, cols: int) -> None:
+        self._cols = cols
+        for w in self._items:
+            self._grid.removeWidget(w)
+        for i, w in enumerate(self._items):
+            self._grid.addWidget(w, i // cols, i % cols)
+
+
 class RuleBlock(QWidget):
     def __init__(self, key: str, desc: str, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -102,6 +132,8 @@ class RuleBlock(QWidget):
         lay.addLayout(top)
         d = Label(desc, 10, 400, T().text3)
         d.setWordWrap(True)
+        d.setMinimumWidth(0)
+        d.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         d.setContentsMargins(12, 0, 0, 0)
         lay.addWidget(d)
 
@@ -132,23 +164,22 @@ class HomePage(QWidget):
 
         body.addWidget(self._command_bar())
 
-        grid = QGridLayout()
-        grid.setSpacing(12)
         self.tile_phase = StatTile("当前阶段", "未连接", "等待官方客户端", T().text)
         self.tile_patch = StatTile("数据版本", str(self.ds.meta.get("patch", "-")), f"统计日 {self.ds.meta.get('dataDate','-')}", T().accent)
         self.tile_wr = StatTile("我的胜率", "-", "本地记录", T().text)
         self.tile_ocr = StatTile("识别延迟", "-", "OCR 未启动", T().text)
-        for i, w in enumerate((self.tile_phase, self.tile_patch, self.tile_wr, self.tile_ocr)):
-            grid.addWidget(w, 0, i)
-        body.addLayout(grid)
+        body.addWidget(AutoGrid(
+            [self.tile_phase, self.tile_patch, self.tile_wr, self.tile_ocr],
+            spacing=12, breakpoint=980, cols_wide=4, cols_narrow=2,
+        ))
 
         body.addWidget(self._automation_strip())
 
         body.addWidget(ResponsiveRow(
-            self._champion_panel(), self._augment_panel(), ratio=(1, 1), breakpoint=700,
+            self._champion_panel(), self._augment_panel(), ratio=(1, 1), breakpoint=900,
         ))
         body.addWidget(ResponsiveRow(
-            self._automation_panel(), self._compliance_panel(), ratio=(3, 2), breakpoint=900,
+            self._automation_panel(), self._compliance_panel(), ratio=(1, 1), breakpoint=1200,
         ))
         body.addWidget(self._recent_panel())
         body.addStretch(1)
@@ -156,14 +187,20 @@ class HomePage(QWidget):
     def _command_bar(self) -> Panel:
         p = Panel(padding=0, radius=15, spacing=0, fill=T().bg2, border=T().line2)
         row = QHBoxLayout()
-        row.setContentsMargins(0, 0, 16, 0)
-        row.setSpacing(14)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(0)
         glow = QLabel()
         glow.setFixedWidth(3)
         glow.setStyleSheet(f"background: {T().accent}; border-radius: 1px;")
         row.addWidget(glow)
+
+        content = QVBoxLayout()
+        content.setContentsMargins(16, 12, 16, 10)
+        content.setSpacing(8)
+        top_row = QHBoxLayout()
+        top_row.setSpacing(8)
         left = QVBoxLayout()
-        left.setContentsMargins(16, 14, 0, 14)
+        left.setContentsMargins(0, 0, 0, 0)
         left.setSpacing(2)
         self.cmd_title = Label("游戏客户端未连接", 16, 600, T().text)
         top = QHBoxLayout()
@@ -175,8 +212,10 @@ class HomePage(QWidget):
         top.addStretch(1)
         left.addLayout(top)
         self.cmd_sub = Label("启动客户端后自动读取对局、战绩与海克斯数据", 9, 400, T().text3)
+        self.cmd_sub.setWordWrap(True)
+        self.cmd_sub.setMinimumWidth(0)
         left.addWidget(self.cmd_sub)
-        row.addLayout(left, 1)
+        top_row.addLayout(left, 1)
         self.launch_mode = QComboBox()
         self.launch_mode.addItem("纯净客户端", "client")
         self.launch_mode.addItem("WeGame 版", "wegame")
@@ -187,33 +226,41 @@ class HomePage(QWidget):
         self.launch_mode.setCurrentIndex(max(0, ["client", "wegame", "auto"].index(
             getattr(self.s, "client_launch_mode", "auto")) if getattr(self.s, "client_launch_mode", "auto") in ("client", "wegame", "auto") else 2))
         self.launch_mode.currentIndexChanged.connect(self._on_launch_mode)
-        row.addWidget(self.launch_mode)
+        top_row.addWidget(self.launch_mode)
         launch = QPushButton("启动游戏客户端")
         launch.setObjectName("Primary")
         launch.setFixedHeight(34)
         launch.setCursor(Qt.CursorShape.PointingHandCursor)
         launch.clicked.connect(self._launch_client)
-        row.addWidget(launch)
+        top_row.addWidget(launch)
+        content.addLayout(top_row)
+
+        # 工具按钮单独一行右对齐：窄窗口（最小 1040）时不再把“工具箱/设置”挤出窗口
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(8)
+        btn_row.addStretch(1)
         skip = QPushButton("跳过结算")
         skip.setObjectName("Ghost")
-        skip.setFixedHeight(34)
+        skip.setFixedHeight(32)
         skip.clicked.connect(self._skip_stats)
-        row.addWidget(skip)
+        btn_row.addWidget(skip)
         reload_btn = QPushButton("热重载")
         reload_btn.setObjectName("Ghost")
-        reload_btn.setFixedHeight(34)
+        reload_btn.setFixedHeight(32)
         reload_btn.clicked.connect(self._restart_client)
-        row.addWidget(reload_btn)
+        btn_row.addWidget(reload_btn)
         tools = QPushButton("工具箱")
         tools.setObjectName("Ghost")
-        tools.setFixedHeight(34)
+        tools.setFixedHeight(32)
         tools.clicked.connect(self._goto_toolbox)
-        row.addWidget(tools)
+        btn_row.addWidget(tools)
         cfg = QPushButton("设置")
         cfg.setObjectName("Ghost")
-        cfg.setFixedHeight(34)
+        cfg.setFixedHeight(32)
         cfg.clicked.connect(self._goto_settings)
-        row.addWidget(cfg)
+        btn_row.addWidget(cfg)
+        content.addLayout(btn_row)
+        row.addLayout(content, 1)
         p.box.addLayout(row)
         return p
 
@@ -334,7 +381,7 @@ class HomePage(QWidget):
         """一眼看到"现在有哪些自动化在替我动作"，带关键参数（如延时）。"""
         p = Panel(padding=12, radius=12, direction="h")
         p.box.setSpacing(8)
-        cap = Label("生效中的自动化", 11, 600, T().text2)
+        cap = Label("生效中的自动化", 12, 600, T().text2)
         cap.setToolTip("仅通过官方本地接口执行，可随时在设置里关掉")
         p.box.addWidget(cap)
         self.auto_chips = QHBoxLayout()
@@ -375,7 +422,8 @@ class HomePage(QWidget):
             if a.auto_play_again:
                 items.append(("返回房间", "结算后自动"))
         for name, extra in items:
-            chip = Chip(f"{name} · {extra}", T().accent, T().accent_soft, size=9)
+            chip = Chip(f"{name} · {extra}", T().accent, T().accent_soft, size=10)
+            chip.setFixedHeight(28)
             self.auto_chips.addWidget(chip)
         self.auto_empty.setVisible(not items)
         if not items:
@@ -466,33 +514,40 @@ class HomePage(QWidget):
         head.addWidget(Label("客户端自动化", 14, 600))
         head.addWidget(Chip("默认关闭 · 仅官方接口", T().text3, T().bg3, size=9))
         head.addStretch(1)
-        head.addWidget(Label("总开关", 11, 500, T().text2))
-        self.master = ToggleSwitch(self.s.automation.enabled)
-        self.master.toggled.connect(self._on_master)
-        head.addWidget(self.master)
         p.box.addLayout(head)
 
         grid = QGridLayout()
         grid.setSpacing(10)
         self.switches: Dict[str, ToggleSwitch] = {}
-        specs = [
-            ("auto_accept", "自动接受对局", "就绪检查出现即接受"),
-            ("auto_honor", "赛后自动点赞", "结算界面自动给队友点赞"),
-            ("auto_play_again", "自动返回房间", "点完赞后自动返回房间，避免卡在界面回不到房间"),
-        ]
-        for i, (key, title, desc) in enumerate(specs):
+
+        def _cell(title: str, desc: str, sw: ToggleSwitch) -> Panel:
             cell = Panel(padding=12, radius=11, spacing=3, fill=T().bg1, border=T().line)
             top = QHBoxLayout()
             top.setSpacing(8)
             top.addWidget(Label(title, 12, 600))
             top.addStretch(1)
+            top.addWidget(sw)
+            cell.box.addLayout(top)
+            d = Label(desc, 10, 400, T().text3)
+            d.setWordWrap(True)
+            cell.box.addWidget(d)
+            return cell
+
+        # 总开关也作为 2x2 网格的第一格，和子项并排，右下角不再空一块
+        self.master = ToggleSwitch(self.s.automation.enabled)
+        self.master.toggled.connect(self._on_master)
+        grid.addWidget(_cell("总开关", "关闭后下面三项都不执行；开启后可单独关闭子项", self.master), 0, 0)
+        specs = [
+            ("auto_accept", "自动接受对局", "就绪检查出现即接受；同一次就绪检查只接受并提示一次"),
+            ("auto_honor", "赛后自动点赞", "结算界面自动给队友点赞"),
+            ("auto_play_again", "自动返回房间", "点完赞后自动返回房间，避免卡在界面回不到房间"),
+        ]
+        for i, (key, title, desc) in enumerate(specs):
             sw = ToggleSwitch(bool(getattr(self.s.automation, key)))
             sw.toggled.connect(lambda on, k=key: self._on_switch(k, on))
             self.switches[key] = sw
-            top.addWidget(sw)
-            cell.box.addLayout(top)
-            cell.box.addWidget(Label(desc, 10, 400, T().text3))
-            grid.addWidget(cell, i // 2, i % 2)
+            pos = i + 1
+            grid.addWidget(_cell(title, desc, sw), pos // 2, pos % 2)
         p.box.addLayout(grid)
         self._sync_switches()
         hint = Label(
@@ -508,7 +563,9 @@ class HomePage(QWidget):
         head = QHBoxLayout()
         head.addWidget(Label("合规边界", 14, 600))
         head.addStretch(1)
-        head.addWidget(Chip("不注入 · 不读内存", "#3FBF8F", "#173F33", size=9))
+        trust_chip = Chip("不注入 · 不读内存", "#3FBF8F", "#173F33", size=11)
+        trust_chip.setFixedHeight(30)
+        head.addWidget(trust_chip)
         p.box.addLayout(head)
         p.box.addWidget(RuleBlock("只调用", "官方客户端本地 REST 接口（lockfile 端口 + 口令）"))
         p.box.addWidget(RuleBlock("只识别", "本地屏幕指定区域的简体中文，不抓包、不读内存"))

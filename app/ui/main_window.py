@@ -132,6 +132,10 @@ class Sidebar(QWidget):
 
         self.patch_card = PatchNotesCard(self)
         lay.addWidget(self.patch_card)
+        # 大屏/全屏时更新公告和底部卡片之间会空出一大块：用悬浮窗快捷键卡填充；
+        # 窗口较矮（<880）时自动隐藏，避免把底部卡片挤出侧栏。
+        self.hotkey_card = self._hotkey_card()
+        lay.addWidget(self.hotkey_card)
         lay.addStretch(1)
         self.auto_card = self._auto_card()
         lay.addWidget(self.auto_card)
@@ -141,6 +145,56 @@ class Sidebar(QWidget):
         lay.addSpacing(6)
         self.footer = self._footer()
         lay.addWidget(self.footer)
+
+    def resizeEvent(self, e):  # noqa: ANN001
+        super().resizeEvent(e)
+        self.sync_hotkey_card()
+
+    def sync_hotkey_card(self, height: Optional[int] = None) -> None:
+        """大屏才显示快捷键卡；侧栏自身 height 会被卡片最小高度撑大，必须用顶层窗口高度。"""
+        if not hasattr(self, "hotkey_card"):
+            return
+        win = self.window()
+        h = int(height) if height is not None else (
+            win.height() if win is not None and win is not self else self.height()
+        )
+        self.hotkey_card.setVisible(h >= 960)
+
+    def _hotkey_card(self) -> QWidget:
+        ov = self.s.overlay
+        card = widgets.Panel(padding=10, radius=10, spacing=4)
+        card.box.setContentsMargins(12, 10, 12, 10)
+        card.setToolTip("快捷键可在 设置 → 快捷键与窗口 修改")
+        head = QHBoxLayout()
+        head.setSpacing(6)
+        head.addWidget(Label("悬浮窗快捷键", 9, 600, T().text3))
+        head.addStretch(1)
+        chip = Chip("可改", T().text3, T().bg3, size=8)
+        chip.setFixedHeight(18)
+        head.addWidget(chip)
+        card.box.addLayout(head)
+        for key, label in (
+            (ov.hotkey_aug, "海克斯浮层"),
+            (ov.hotkey_shop, "装备浮层"),
+            (ov.hotkey_damage, "赛后浮层"),
+        ):
+            row = QHBoxLayout()
+            row.setContentsMargins(0, 1, 0, 1)
+            row.setSpacing(7)
+            cap = Label(str(key or "-"), 9, 600, T().text2)
+            cap.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            cap.setFixedWidth(58)
+            cap.setStyleSheet(
+                f"color: {T().text2}; background: {T().bg3}; border: 1px solid {T().line};"
+                " border-radius: 5px; padding: 2px 4px; font-size: 9px;"
+            )
+            row.addWidget(cap)
+            row.addWidget(Label(label, 9, 400, T().text3), 1)
+            card.box.addLayout(row)
+        tip = Label("鼠标移到屏幕左边缘可展开侧栏；游戏请使用无边框模式", 8, 400, T().text3)
+        tip.setWordWrap(True)
+        card.box.addWidget(tip)
+        return card
 
     def _auto_card(self) -> QWidget:
         from ..services import regions as _regions  # noqa: F401
@@ -793,8 +847,15 @@ class MainWindow(QMainWindow):
         if getattr(self, "hud", None) is not None:
             self.hud.toggle_key(key)
 
+    def resizeEvent(self, e):  # noqa: ANN001
+        super().resizeEvent(e)
+        if hasattr(self, "sidebar"):
+            self.sidebar.sync_hotkey_card(self.height())
+
     def showEvent(self, e):  # noqa: ANN001
         super().showEvent(e)
+        if hasattr(self, "sidebar"):
+            self.sidebar.sync_hotkey_card(self.height())
         if getattr(self, "_screen_hooked", False):
             return
         self._screen_hooked = True

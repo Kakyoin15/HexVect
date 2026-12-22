@@ -16,8 +16,19 @@ from ...services.ocr import available_backends
 from ...services.screen import REGION_LABELS
 from ...services.session import PHASE_CN, GameSession
 from ..widgets import (
-    Chip, HLine, Label, Label as L, PageHeader, Panel, ScrollPage, T, clear_layout, toast,
+    Chip, HLine, Label, Label as L, PageHeader, Panel, ScrollPage, Segmented, T, clear_layout, toast,
 )
+
+# ARAMKit 公开“海克斯稀有度概率”页（v16.24 · 2026-12-20 · 约 4958 万场）：
+# 每阶段 (白银, 黄金, 棱彩) 出现率 %；与页面“阶段分布”一致。
+AUG_ODDS = (
+    (11.5, 60.7, 27.8),
+    (29.7, 44.6, 25.7),
+    (29.8, 44.4, 25.8),
+    (30.2, 45.0, 24.7),
+)
+AUG_ODDS_NAMES = ("白银", "黄金", "棱彩")
+AUG_ODDS_COLORS = ("#B9C4D4", "#E5B053", "#C084FC")
 
 
 class Row(QWidget):
@@ -152,40 +163,117 @@ class ToolboxPage(QWidget):
 
     def _augment_odds_card(self) -> Panel:
         p = Panel(padding=16, radius=14, spacing=8)
+        self._odds_stage = 0
+        self._odds_rarity = 0
         head = QHBoxLayout()
         head.addWidget(L("海克斯稀有度概率", 13, 600))
-        head.addWidget(Chip("趣味数据 · 16.23", T().text3, T().bg3, size=8))
+        head.addWidget(Chip("可查询 · 16.24", T().accent, T().accent_soft, size=8))
         head.addStretch(1)
-        head.addWidget(L("数据参考 ARAMKit · 4539 万场", 8, 400, T().text3))
+        head.addWidget(L("ARAMKit · 2026-12-20 · 4958 万场", 8, 400, T().text3))
         p.box.addLayout(head)
-        p.box.addWidget(L("不同选次的三档出现率；第 1 选白银偏多，后面黄金/棱彩机会更高。", 9, 400, T().text3))
-        rows = [
-            ("第 1 选", (11.5, 60.6, 27.9)),
-            ("第 2 选", (29.7, 44.6, 25.8)),
-            ("第 3 选", (29.8, 44.4, 25.9)),
-            ("第 4 选", (30.2, 45.0, 24.8)),
-        ]
-        colors = ("#B9C4D4", "#E5B053", "#C084FC")
-        for label, vals in rows:
-            row = QHBoxLayout()
-            row.setSpacing(10)
-            lb = L(label, 10, 600, T().text2)
-            lb.setFixedWidth(58)
-            row.addWidget(lb)
-            bar = QHBoxLayout()
-            bar.setSpacing(2)
-            for v, c in zip(vals, colors):
-                seg = QWidget()
-                seg.setFixedHeight(9)
-                seg.setStyleSheet(f"background: {c}; border-radius: 4px;")
-                bar.addWidget(seg, max(1, int(v * 10)))
-            row.addLayout(bar, 1)
-            for v, c in zip(vals, colors):
-                row.addWidget(L(f"{v:.1f}%", 9, 600, c, numeric=True))
-            p.box.addLayout(row)
+        sub = L("按「阶段 + 稀有度」查询三档出现率：第 1 选是黄金最多（60.7%），棱彩 27.8%、白银 11.5%，并非白银最多。", 9, 400, T().text3)
+        sub.setWordWrap(True)
+        p.box.addWidget(sub)
+
+        r1 = QHBoxLayout()
+        r1.setSpacing(8)
+        r1.addWidget(L("阶段", 10, 500, T().text2))
+        self._odds_stage_seg = Segmented(["第 1 选", "第 2 选", "第 3 选", "第 4 选"], 0)
+        self._odds_stage_seg.changed.connect(self._on_odds_change)
+        r1.addWidget(self._odds_stage_seg)
+        r1.addStretch(1)
+        p.box.addLayout(r1)
+        r2 = QHBoxLayout()
+        r2.setSpacing(8)
+        r2.addWidget(L("稀有度", 10, 500, T().text2))
+        self._odds_rarity_seg = Segmented(["全部", "白银", "黄金", "棱彩"], 0)
+        self._odds_rarity_seg.changed.connect(self._on_odds_change)
+        r2.addWidget(self._odds_rarity_seg)
+        r2.addStretch(1)
+        p.box.addLayout(r2)
+
+        self._odds_box = QVBoxLayout()
+        self._odds_box.setSpacing(6)
+        p.box.addLayout(self._odds_box)
+        self._render_odds()
         p.box.addWidget(HLine(dotted=True))
-        p.box.addWidget(L("白银 / 黄金 / 棱彩 · 仅作概率参考，实际以当局客户端为准。", 8, 400, T().text3))
+        p.box.addWidget(L("数据版本 16.24 · 更新 2026-12-20 · 基于约 4958 万场公开统计；仅作参考，实际以当局客户端为准。", 8, 400, T().text3))
         return p
+
+    def _on_odds_change(self, _idx: int = 0) -> None:
+        self._odds_stage = max(0, min(3, self._odds_stage_seg.current()))
+        self._odds_rarity = max(0, min(3, self._odds_rarity_seg.current()))
+        self._render_odds()
+
+    def _render_odds(self) -> None:
+        if not hasattr(self, "_odds_box"):
+            return
+        clear_layout(self._odds_box)
+        stage = max(0, min(3, getattr(self, "_odds_stage", 0)))
+        rar = max(0, min(3, getattr(self, "_odds_rarity", 0)))
+        if rar == 0:
+            vals = AUG_ODDS[stage]
+            top = QHBoxLayout()
+            top.setSpacing(8)
+            top.addWidget(L(f"第 {stage + 1} 选", 12, 700, T().text))
+            for nm, v, c in zip(AUG_ODDS_NAMES, vals, AUG_ODDS_COLORS):
+                top.addWidget(L(nm, 10, 600, c))
+                top.addWidget(L(f"{v:.1f}%", 13, 700, c, numeric=True))
+            top.addStretch(1)
+            self._odds_box.addLayout(top)
+            for i, row_vals in enumerate(AUG_ODDS):
+                row = QHBoxLayout()
+                row.setSpacing(8)
+                sel = i == stage
+                lb = L(f"第 {i + 1} 选", 10, 700 if sel else 500, T().accent if sel else T().text2)
+                lb.setFixedWidth(52)
+                row.addWidget(lb)
+                bar = QHBoxLayout()
+                bar.setSpacing(2)
+                for v, c in zip(row_vals, AUG_ODDS_COLORS):
+                    seg = QWidget()
+                    seg.setFixedHeight(9)
+                    seg.setStyleSheet(f"background: {c}; border-radius: 4px;")
+                    bar.addWidget(seg, max(1, int(v * 10)))
+                row.addLayout(bar, 1)
+                for v, c in zip(row_vals, AUG_ODDS_COLORS):
+                    val = L(f"{v:.1f}%", 9, 600, c, numeric=True)
+                    val.setFixedWidth(44)
+                    val.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                    row.addWidget(val)
+                self._odds_box.addLayout(row)
+            return
+        idx = rar - 1
+        name, color = AUG_ODDS_NAMES[idx], AUG_ODDS_COLORS[idx]
+        vals = [row[idx] for row in AUG_ODDS]
+        top = QHBoxLayout()
+        top.setSpacing(8)
+        top.addWidget(L(f"第 {stage + 1} 选 · {name}", 12, 700, T().text))
+        top.addWidget(L(f"{vals[stage]:.1f}%", 13, 700, color, numeric=True))
+        top.addStretch(1)
+        self._odds_box.addLayout(top)
+        for i, v in enumerate(vals):
+            sel = i == stage
+            row = QHBoxLayout()
+            row.setSpacing(8)
+            lb = L(f"第 {i + 1} 选", 10, 700 if sel else 500, T().accent if sel else T().text2)
+            lb.setFixedWidth(52)
+            row.addWidget(lb)
+            bar = QProgressBar()
+            bar.setRange(0, 100)
+            bar.setValue(int(round(v)))
+            bar.setTextVisible(False)
+            bar.setFixedHeight(9)
+            bar.setStyleSheet(
+                f"QProgressBar{{background:{T().bg3};border:none;border-radius:4px;}}"
+                f"QProgressBar::chunk{{background:{color};border-radius:4px;}}"
+            )
+            row.addWidget(bar, 1)
+            val = L(f"{v:.1f}%", 9, 600, color, numeric=True)
+            val.setFixedWidth(44)
+            val.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            row.addWidget(val)
+            self._odds_box.addLayout(row)
 
     def _client_fix_card(self) -> Panel:
         p = Panel(padding=16, radius=14, spacing=8)
@@ -248,10 +336,6 @@ class ToolboxPage(QWidget):
         claim_btn.setFixedHeight(28)
         claim_btn.clicked.connect(self._claim_all)
         head.addWidget(claim_btn)
-        open_btn = QPushButton("开启宝箱")
-        open_btn.setFixedHeight(28)
-        open_btn.clicked.connect(self._open_chests)
-        head.addWidget(open_btn)
         p.box.addLayout(head)
         p.box.addWidget(L("任务进度实时读取自客户端；「一键领取」会处理：可领任务奖励、待选奖励、事件/通行证、可兑换战利品。"
                           "奖励实际发放由官方客户端确认，失败会如实提示；任务奖励若已由客户端自动发放，则只显示已完成。", 9, 400, T().text3))
@@ -445,14 +529,6 @@ class ToolboxPage(QWidget):
 
         self._claiming = False
         toast(f"领取失败：{msg}", 3200)
-        self._refresh_rewards()
-
-    def _open_chests(self) -> None:
-        from ...services import rewards
-        from ..widgets import toast
-
-        ok, msg = rewards.open_chests(self.session.client, limit=10)
-        toast(msg, 3200)
         self._refresh_rewards()
 
     def _screen_card(self) -> Panel:

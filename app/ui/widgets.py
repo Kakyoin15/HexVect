@@ -821,13 +821,13 @@ class ResponsiveRow(QWidget):
 
 
 class ScrollPage(QScrollArea):
-    """统一的滚动页面：隐藏横向滚动，内容自适应宽度。"""
+    """统一的滚动页面：内容自适应宽度；极端窄尺寸下才出横向滚动条，避免文字被硬裁掉。"""
 
     def __init__(self, parent: Optional[QWidget] = None, margins: int = 24) -> None:
         super().__init__(parent)
         self.setWidgetResizable(True)
         self.setFrameShape(QFrame.Shape.NoFrame)
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.content = QWidget()
         self.body = QVBoxLayout(self.content)
         self.body.setContentsMargins(margins, margins - 4, margins, margins)

@@ -719,11 +719,35 @@ class HistoryPage(QWidget):
                 row.addWidget(sp)
         row.addSpacing(10)
         row.addWidget(Label("海克斯", 9, 400, T().text3))
-        for aid in (rec.augments or [])[:6]:
+        # 旧记录里 augments 可能混着 0，过滤掉；优先用 rec.augments，缺失时回退玩家行数据
+        def _valid_aug_ids(seq) -> List[int]:
+            out: List[int] = []
+            for x in (seq or []):
+                try:
+                    v = int(x or 0)
+                except (TypeError, ValueError):
+                    continue
+                if v > 0 and v not in out:
+                    out.append(v)
+            return out
+
+        aug_ids = _valid_aug_ids(rec.augments)
+        if not aug_ids:
+            aug_ids = _valid_aug_ids((my_row or {}).get("augments"))
+        for aid in aug_ids[:6]:
             a = self.ds.aug(aid)
             ic = AugIcon(26)
-            ic.set_augment(a or {"id": aid, "name": str(aid), "rarity": "silver"}, self.icons)
+            if a:
+                ic.set_augment(a, self.icons)
+                nm = str(a.get("name") or f"海克斯 #{aid}")
+                desc = str(a.get("desc") or "").strip()
+                ic.setToolTip(f"海克斯：{nm}" + (f"\n{desc}" if desc else ""))
+            else:
+                ic.set_augment({"id": aid, "name": f"#{aid}", "rarity": "silver"}, self.icons)
+                ic.setToolTip(f"海克斯 #{aid}（当前数据包未收录名称）")
             row.addWidget(ic)
+        if not aug_ids:
+            row.addWidget(Label("暂无记录", 8, 400, T().text3))
         row.addStretch(1)
         self.detail_body.addLayout(row)
         self.detail_body.addWidget(HLine(dotted=True))
@@ -779,9 +803,10 @@ class HistoryPage(QWidget):
             vision = sum(int(p.get("vision") or 0) for p in group)
             ws = self._col_widths()
             stats = f"击杀 {kills} · 经济 {fmt_num(goldsum)} · 推塔 {turret} · 视野 {vision}"
-            # 不能加 AlignLeft：否则表头 Panel 按 sizeHint 收缩，不再与玩家行同宽，
-            # 表头文字和下面的伤害/承伤/经济/装备列就会错位。
-            block.addWidget(self._header_row(ws, title, team, stats))
+            # 队伍汇总单独占一整行显示完整数据（击杀/经济/推塔/视野），不再挤在
+            # 玩家列里被省略号截成“推塔 0 · ...”；列标题另起一行仍与数据行严格对齐。
+            block.addWidget(self._team_summary(title, team, stats))
+            block.addWidget(self._header_row(ws))
             team_players = [p for p in players if p.get("team") == team]
             tmaxes = dict(maxes)
             if team_players:
@@ -831,25 +856,31 @@ class HistoryPage(QWidget):
             player += extra - (extra // 3) * 2 - extra // 6
         return player, dmg, taken, gold, item
 
-    def _header_row(self, ws=None, title: str = "", team: int = 1, stats: str = "") -> Panel:
-        """队伍标题与伤害/承伤表头同一行，列宽仍与玩家行严格共用。"""
+    def _team_summary(self, title: str, team: int, stats: str) -> QWidget:
+        """队伍标题 + 完整汇总数据，整行显示，不省略。"""
+        w = QWidget()
+        h = QHBoxLayout(w)
+        h.setContentsMargins(7, 2, 7, 2)
+        h.setSpacing(8)
+        h.addWidget(Label(title, 11, 600, T().accent if team == 1 else "#BE5545"), 0, Qt.AlignmentFlag.AlignTop)
+        lb = Label(stats, 9, 400, T().text3)
+        lb.setWordWrap(True)
+        lb.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        h.addWidget(lb, 1)
+        return w
+
+    def _header_row(self, ws=None) -> Panel:
+        """伤害/承伤/经济/装备列表头；固定列宽与玩家行严格共用，数值右对齐。"""
         ws = ws or self._col_widths()
         w = Panel(padding=6, radius=9, spacing=0, fill="transparent", border="transparent")
-        w.setFixedHeight(30)
+        w.setFixedHeight(24)
         w.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         h = QHBoxLayout()
-        h.setContentsMargins(1, 1, 1, 1)
+        h.setContentsMargins(1, 0, 1, 0)
         h.setSpacing(6)
         w.box.addLayout(h)
         cell = QWidget()
         cell.setFixedWidth(ws[0])
-        cl = QHBoxLayout(cell)
-        cl.setContentsMargins(0, 0, 0, 0)
-        cl.setSpacing(6)
-        if title:
-            cl.addWidget(Label(title, 11, 600, T().accent if team == 1 else "#BE5545"))
-        if stats:
-            cl.addWidget(ElideLabel(stats, 8, 400, T().text3, numeric=True), 1)
         h.addWidget(cell)
         for i, name in enumerate(("伤害", "承伤", "经济")):
             lb = Label(name, 9, 400, T().text3)

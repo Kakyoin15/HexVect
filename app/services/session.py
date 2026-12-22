@@ -229,6 +229,8 @@ class GameSession(QObject):
         self._stable_hits = 0
         self._empty_hits = 0
         self._timer = QTimer(self)
+        # 同一次就绪检查只自动接受/提示一次；阶段切走再切回 ReadyCheck 才重置。
+        self._ready_accepted = False
         # 25ms tick 只是检查节拍；LCU 仍 0.5s 一次、屏幕按 interval 节流。
         # 这样“无候选时 70ms 抢帧”才能真正生效（100ms timer 会把 70ms 卡成 100ms）。
         self._timer.setInterval(25)
@@ -463,6 +465,7 @@ class GameSession(QObject):
         if phase != self._last_phase:
             old_phase = self._last_phase
             self._last_phase = phase
+            self._ready_accepted = False
             self.st.phase = phase
             self.phase_changed.emit(phase)
             self.log.emit("info", f"阶段：{PHASE_CN.get(phase, phase)}")
@@ -655,10 +658,15 @@ class GameSession(QObject):
         if not a.enabled or not self.client:
             return
         if phase == "ReadyCheck" and a.auto_accept:
+            # _poll_lcu 每 0.5 秒都会进来：接受成功后必须记住本次 ReadyCheck 已处理，
+            # 否则同一轮就绪检查里会反复 accept 并连弹一堆“已自动接受对局”。
+            if getattr(self, "_ready_accepted", False):
+                return
             rc = self.client.ready_check() or {}
             if (rc.get("state") or "") in ("InProgress", "AwaitingReady"):
                 ok, _ = self.client.accept_ready_check()
                 if ok:
+                    self._ready_accepted = True
                     self.toast.emit("已自动接受对局")
                     self.log.emit("ok", "自动接受对局")
                 self._sleep(a.accept_delay_ms)

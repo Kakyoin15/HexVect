@@ -359,30 +359,3 @@ def claim_all(client) -> Tuple[int, str]:
         return 0, "没有可领取的内容（任务奖励通常由客户端自动发放）"
     tail = f"；{len(errors)} 项失败（{errors[-1]}）" if errors else ""
     return claimed, f"已领取 {claimed} 项（{' / '.join(detail)}）{tail}"
-
-
-def open_chests(client, limit: int = 20) -> Tuple[int, str]:
-    """开启宝箱：先用 initial-item 查该 lootId 可用配方，再 craft。
-
-    返回 (成功次数, 说明)。任何一步失败都会停止，并把原因带回去。
-    """
-    if client is None:
-        return 0, "客户端未连接"
-    chests = [it for it in loot(client) if it["type"] == "CHEST" and it["lootId"]]
-    if not chests:
-        return 0, "没有可开启的宝箱"
-    opened = 0
-    for it in chests[:limit]:
-        recipes = client.get(f"/lol-loot/v1/recipes/initial-item/{it['lootId']}", timeout=3.0)
-        recipe = ""
-        if isinstance(recipes, list) and recipes:
-            recipe = (recipes[0] or {}).get("recipeName") or ""
-        if not recipe:
-            continue
-        ok, _body = client.post(f"/lol-loot/v1/recipes/{recipe}/craft?repeat=1", [it["lootId"]], timeout=5.0)
-        if not ok:
-            continue
-        opened += 1
-    if opened == 0:
-        return 0, "客户端没有返回可用的开启配方，可能需要先解锁钥匙或在客户端内操作"
-    return opened, f"已开启 {opened} 个宝箱"

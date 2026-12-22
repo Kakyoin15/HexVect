@@ -118,6 +118,9 @@ class HistoryStore:
         except Exception:  # noqa: BLE001
             return
         self.records = [MatchRecord(**r) for r in raw.get("records", []) if isinstance(r, dict)]
+        # 旧记录里 playerAugment1..6 可能写成 0：清掉 0 占位，避免详情页拿 0 去查图标显示一排空六边形
+        for rec in self.records:
+            rec.augments = [int(a) for a in (rec.augments or []) if int(a or 0) > 0]
         self.players = raw.get("players", {})
 
     def save(self) -> None:
@@ -252,6 +255,8 @@ class HistoryStore:
         out: Dict[int, Dict[str, Any]] = {}
         for r in self.records:
             for aid in r.augments:
+                if not aid:
+                    continue
                 s = out.setdefault(aid, {"games": 0, "wins": 0})
                 s["games"] += 1
                 s["wins"] += 1 if r.win else 0
@@ -446,7 +451,7 @@ def record_from_eog(block: Dict[str, Any], my_puuid: str = "",
         deaths=int(me.get("deaths") or 0),
         assists=int(me.get("assists") or 0),
         duration=dur,
-        augments=list(augments or []),
+        augments=[int(a) for a in (augments or []) if int(a or 0) > 0],
         items=list(items or me.get("items") or []),
         damage=int(me.get("damage") or 0),
         taken=int(me.get("taken") or 0),
@@ -489,7 +494,7 @@ def record_from_match_history(game: Dict[str, Any], my_puuid: str = "") -> Optio
             "turret": int(st.get("turretKills") or 0),
             "vision": int(st.get("visionScore") or 0),
             "items": [int(st.get(f"item{i}") or 0) for i in range(7) if int(st.get(f"item{i}") or 0)],
-            "augments": [int(st.get(f"playerAugment{i}") or 0) for i in range(1, 7) if int(st.get(f"playerAugment{i}") or 0)],
+            "augments": [a for a in (int(st.get(f"playerAugment{i}") or 0) for i in range(1, 7)) if a],
             "spell1": p.get("spell1Id") or 0,
             "spell2": p.get("spell2Id") or 0,
             "win": bool(st.get("win")),

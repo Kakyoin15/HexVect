@@ -1,13 +1,13 @@
 # Codebuddy 接手说明
 
-最后更新：2026-12-22 · 当前版本：**1.6.0**
+最后更新：2026-12-22 · 当前版本：**1.6.1**
 
 ## 0. 最重要的事
 
 - **项目根目录是 `E:\HaiDouAssistant`**，不是 WorkBuddy 的 space 目录
   （`C:\Users\<用户名>\WorkBuddy\spaces\2026_12_01_14-29-25` 只是会话工作区，不是源码）。
-- 版本号在 `app/core/paths.py` 的 `VERSION`，当前为 `1.6.0`。
-- 项目已建立 git：基线提交 `6bf8e02`，回退标签 `v1.0.105`、`v1.1.0` … `v1.5.2`。改代码前先确认 `git status` 干净；出问题用 `git diff` / `git checkout v1.0.105` 回退。
+- 版本号在 `app/core/paths.py` 的 `VERSION`，当前为 `1.6.1`。
+- 项目已建立 git：基线提交 `6bf8e02`，回退标签 `v1.0.105`、`v1.1.0` … `v1.6.0`。改代码前先确认 `git status` 干净；出问题用 `git diff` / `git checkout v1.0.105` 回退。
 - **不要删除**：
   - `%APPDATA%\HexVect\`：用户设置、战绩、日志、截图。
   - `release/`、`dist/`：给用户的分发包。
@@ -85,6 +85,27 @@ python app/tools/build_dataset.py
   - 重识别 0.4s，balanced/quality 下 InGame 轮询约 100ms。
 - 用一张 2560×1440 的真实三选一截图测试，3 张名字全部识别正确。
 - 回归新增“描述行不能生成候选”断言。
+
+### 1.6.1（已完成）
+
+- 战绩页：
+  - 队伍汇总从表头首列拆成 `_team_summary()` 整行（标题 + 完整 `击杀/经济/推塔/视野`，wordWrap 不再 ElideLabel 打印省略号），列标题 `_header_row(ws)` 仍与数据行严格同宽右对齐；实测 `build/history_aligned.png`。
+  - 海克斯图标：`history.py` 的 `HistoryStore.load / record_from_eog / record_from_match_history` 全部过滤 `playerAugment1..6` 的 0 占位；`history.py::_fill_detail` 过滤有效 ID（优先 rec.augments，回退 my_row.augments），生成真实 `AugIcon` + `setToolTip("海克斯：名称\n说明")`；无记录显示“暂无记录”。
+- 工具箱：删除 `开启宝箱` 按钮、`_open_chests` 与 `rewards.open_chests`；`_augment_odds_card` 重做为可查询（`Segmented` 阶段 1-4 + 稀有度全部/白银/黄金/棱彩，`_render_odds` 动态重绘）；数据用 ARAMKit 公开概率页 16.24/2026-12-20：阶段分布 `(11.5,60.7,27.8),(29.7,44.6,25.7),(29.8,44.4,25.8),(30.2,45.0,24.7)`，并修正“第 1 选白银偏多”的错误文案（实际黄金 60.7% 最多）；截图 `build/odds_all_stage1.png` / `odds_stage2_gold.png`。
+- 英雄数据：`ChampionDelegate._paint_content` 头像 44px 上移，胜率/选取率从 `bottom-30/-16` 改为 `bottom-38/-22`，与头像间距从 ~14px 收到 ~6px；截图 `build/champions_160_fixed.png`。
+- 最小窗口自适应：
+  - 新增 `home.AutoGrid`（4 列 ↔ 2×2，breakpoint 980）替换首页 4 个指标卡单行 grid；
+  - `_command_bar` 拆两行（标题+模式+启动按钮 / 工具按钮右对齐），`cmd_sub` 可换行；
+  - 首页英雄/海克斯 `ResponsiveRow` breakpoint 700→900，自动化/合规边界 900→1200 且 ratio (1,1)；`RuleBlock` 描述 Expanding+minWidth0；
+  - `ScrollPage` 与设置页 `right_scroll` 横向滚动改 `ScrollBarAsNeeded` 兜底；实测 1040×720 首页无裁切/无横向滚动条（`build/home_1040.png`），1600×1000 正常（`build/home_1600.png`）。
+- 首页：
+  - `_automation_strip` 胶囊 `size=10`、高 28，标题 12；`_compliance_panel` 的“不注入 · 不读内存”胶囊 `size=11`、高 30。
+  - `_automation_panel` 改 2×2 网格：总开关在 `(0,0)` 第一格，auto_accept `(0,1)`，auto_honor `(1,0)`，auto_play_again `(1,1)`；`self.master` 逻辑不变。
+- 侧栏：`Sidebar` 新增 `_hotkey_card()`（读取 `overlay.hotkey_aug/shop/damage`，Alt+1/2/3 + 边缘提示），放在 patch_card 与 stretch 之间；`sync_hotkey_card()` 以**顶层窗口高度** ≥960 才显示（侧栏自身 height 会被卡片最小高度撑大，导致 720 高时仍可见并挤压底部卡片——已修复）；MainWindow.resizeEvent/showEvent/Sidebar.resizeEvent 都调用同步。
+- 自动接受对局重复提示：`GameSession.__init__` 加 `_ready_accepted=False`；`_poll_lcu` 阶段变化时清零；`_automate` 同一 ReadyCheck 内若已接受直接 return，成功才 `toast.emit("已自动接受对局")` 一次；回归 `check_auto_accept_toast_once`。
+- 回归 46 项通过；打包冒烟 v1.6.1；源码提交并推送（见 git log）。
+- 交付：`release/HexVect_Windows_1.6.1/HexVect/`、`release/HexVect_Windows_v1.6.1.zip`（74.2MB，SHA256 `2ED550D9E60ECB17DAFBE5E0F27A05811816D0DE08D606A582D2C8F34469F81B`）、`release/HexVect_Setup_1.6.1.exe`（55.7MB，SHA256 `392188B5C2B2C9F115DAA82A02C56875D6B7C56F40C31CDA9AA10E53C1A18576`）；`HexVect.exe` SHA256 `45DC0F7CDA061806A40386E9A66CCBA9F623A2C8966539956C89EEE37EB033B6`。
+- 回退点：git 标签 `v1.6.0`、`v1.5.2` … `v1.0.105`；对应目录版和 zip 保留。
 
 ### 1.6.0（已完成）
 
@@ -509,7 +530,7 @@ E:\HaiDouAssistant
 不解析封包、不改客户端文件、不做反作弊对抗。不要删除用户数据目录
 %APPDATA%\HexVect，也不要直接删除 dist/release/_stale_builds。
 
-当前版本 1.6.0，当前任务是：
+当前版本 1.6.1，当前任务是：
 【在这里写你要它做的事】
 
 工作流程：

@@ -286,7 +286,7 @@ class ChampionDelegate(QStyledItemDelegate):
     def _paint_content(self, p: QPainter, champ: Dict[str, Any], r: QRectF, t) -> None:  # noqa: ANN001
         cid = int(champ.get("id") or 0)
         name = str(champ.get("name") or "")
-        av = QRectF(r.x() + 10, r.y() + 10, 42, 42)
+        av = QRectF(r.x() + 10, r.y() + 8, 44, 44)
         pm = self.icons.champion(cid, 68)
         p.save()
         path = QPainterPath()
@@ -302,7 +302,7 @@ class ChampionDelegate(QStyledItemDelegate):
         p.restore()
 
         tier = _tier_label(champ.get("tier") or "-")
-        badge = QRectF(r.right() - 32, r.y() + 9, 22, 22)
+        badge = QRectF(r.right() - 32, r.y() + 7, 22, 22)
         col = QColor(TIER_COLORS.get(tier, t.text3))
         bg = QColor(col)
         bg.setAlpha(38)
@@ -313,7 +313,7 @@ class ChampionDelegate(QStyledItemDelegate):
         p.setPen(col)
         p.drawText(badge, Qt.AlignmentFlag.AlignCenter, tier)
 
-        name_rect = QRectF(r.x() + 58, r.y() + 8, max(20, r.width() - 96), 22)
+        name_rect = QRectF(r.x() + 60, r.y() + 5, max(20, r.width() - 100), 22)
         name_font = t.font(13, 600)
         p.setFont(name_font)
         p.setPen(QColor(t.text))
@@ -325,20 +325,19 @@ class ChampionDelegate(QStyledItemDelegate):
         )
         p.setFont(t.font(9, 500))
         p.setPen(QColor(t.text3))
-        p.drawText(QRectF(r.x() + 58, r.y() + 30, r.width() - 96, 16),
+        p.drawText(QRectF(r.x() + 60, r.y() + 27, r.width() - 100, 15),
                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                    f"#{champ.get('rank') or '-'}")
 
-        # 这里必须用 UI 字体：stats 文本含中文“胜率/选取率”，
-        # Bahnschrift(numeric) 没有中文字形，逐帧 fallback 实测单张卡会多 10ms。
+        # 让胜率/选取率紧贴头像下方（旧版放 r.bottom()-30 导致头像与统计之间空一大截）
         p.setFont(t.font(9, 600))
         p.setPen(QColor(wr_color(champ.get("wr"))))
-        p.drawText(QRectF(r.x() + 10, r.bottom() - 30, r.width() - 20, 14),
+        p.drawText(QRectF(r.x() + 10, r.bottom() - 38, r.width() - 20, 14),
                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                    f"胜率 {fmt_pct(champ.get('wr'), 2)}")
         p.setFont(t.font(8, 400))
         p.setPen(QColor(t.text3))
-        p.drawText(QRectF(r.x() + 10, r.bottom() - 16, r.width() - 20, 14),
+        p.drawText(QRectF(r.x() + 10, r.bottom() - 22, r.width() - 20, 14),
                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                    f"选取率 {fmt_pct(champ.get('pr'), 1)}")
 

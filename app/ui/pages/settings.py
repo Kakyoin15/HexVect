@@ -121,7 +121,8 @@ class SettingsPage(QWidget):
         self.right_scroll = QScrollArea()
         self.right_scroll.setWidgetResizable(True)
         self.right_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.right_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        # 极端窄尺寸/高缩放下允许横向滚动兜底，不再把右侧文字直接裁掉
+        self.right_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.right_host = QWidget()
         self.right_lay = QVBoxLayout(self.right_host)
         self.right_lay.setContentsMargins(0, 0, 0, 0)
