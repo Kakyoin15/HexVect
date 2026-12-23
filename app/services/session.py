@@ -120,7 +120,14 @@ class GameSession(QObject):
         # 高频 OCR 降下来：海克斯 100ms、商店 0.7s、商店开着时 1.2s 探测一次。
         # 用户显式选“低配优先”时同样走这套间隔（低配档本身 280ms 已更慢）。
         cpu_threads = os.cpu_count() or 8
+        self._cpu_threads = int(cpu_threads)
         self._lite = GameSession._is_lite(self.s.perf().get("tier", "balanced"), cpu_threads)
+        # 更严格一档：低配档或 ≤8 线程（常见 4C/4T、4C/8T、6C/6T）。这类机器即使有
+        # 1650S 独显，CPU 也容易被“主线程截图 + 高频 OCR + 同步 LCU 请求”拖到卡死，
+        # 因此进一步降低轮询频率，把 UI 响应让出来。
+        self._very_lite = bool(self.s.perf().get("tier") == "low" or self._cpu_threads <= 8)
+        self._lcu_poller: Optional[Any] = None
+        self._screen_poller: Optional[Any] = None
         self.ds: Dataset = get_dataset()
         self.rec = Recommender(self.ds)
         self.st = SessionState()
@@ -259,15 +266,31 @@ class GameSession(QObject):
 
     def start(self) -> None:
         self._timer.start()
-        self._discover()
-        self.log.emit("info", "会话监控已启动")
+        # 关键：LCU 轮询（网络请求、历史导入）与屏幕捕获/预处理都放后台线程，
+        # 主线程只做轻量状态过期检查和界面刷新。以前这两件事都在 25ms QTimer 的
+        # 主线程里同步跑，遇到客户端忙/低配 CPU/高分辨率时会卡到点不动软件。
+        self._lcu_poller = _LcuPoller(self)
+        self._lcu_poller.start()
+        self._screen_poller = _ScreenPoller(self)
+        self._screen_poller.start()
+        self.log.emit("info", f"会话监控已启动（{'低配/省电' if self._very_lite else ('轻量' if self._lite else '标准')}负载）")
 
     def stop(self) -> None:
         self._timer.stop()
+        for name in ("_lcu_poller", "_screen_poller"):
+            th = getattr(self, name, None)
+            if th is not None:
+                try:
+                    th.stop()
+                except Exception:  # noqa: BLE001
+                    pass
         self.ocr_worker.stop()
 
     def refresh_perf(self) -> None:
         perf = self.s.perf()
+        tier = perf.get("tier", "balanced")
+        self._lite = GameSession._is_lite(tier, self._cpu_threads)
+        self._very_lite = bool(tier == "low" or self._cpu_threads <= 8)
         self.capture.scale = perf["capture_scale"]
         self.gate.threshold = perf["diff_threshold"]
         for gate in getattr(self, "_gates", {}).values():
@@ -870,7 +893,11 @@ class GameSession(QObject):
             if a.auto_play_again and not getattr(self, "_auto_play_again_cancelled", False):
                 # 先让客户端把点赞落盘并让玩家看清“已点赞”，再返回房间；
                 # 手动点“点赞队友”后本定时器会被 _auto_play_again_cancelled 取消。
-                QTimer.singleShot(1500, self._play_again)
+                # 注意 _maybe_honor 现在运行在 LCU 后台线程，不能在那里用 QTimer.singleShot
+                # （Qt 定时器只属于主线程事件循环）；用普通 Timer 线程即可。
+                t = threading.Timer(1.5, self._play_again)
+                t.daemon = True
+                t.start()
             return
         if self._honored:
             return
@@ -962,8 +989,10 @@ class GameSession(QObject):
             return None
         return None
 
-    def _poll_screen(self) -> None:
-        if not self._screen_enabled or not self.capture.available or not self.ocr.ready:
+    def _poll_screen(self, cap: Optional[ScreenCapture] = None) -> None:
+        """屏幕捕获 + 预处理 + 入 OCR 队列；由后台 _ScreenPoller 调用（绝不在 UI 线程跑）。"""
+        cap = cap or self.capture
+        if not self._screen_enabled or not cap.available or not self.ocr.ready:
             return
         phase = self.st.phase
         regions = self._screen_regions(phase)
@@ -994,10 +1023,10 @@ class GameSession(QObject):
             if key == "augments":
                 frame_scale = 0.9 if self._lite else 1.0
             elif key == "shop":
-                frame_scale = max(0.80, self.capture.scale)
+                frame_scale = max(0.80, cap.scale)
             else:
                 frame_scale = 1.0
-            frame = self.capture.grab_region(self._regions[key], screen, scale=frame_scale)
+            frame = cap.grab_region(self._regions[key], screen, scale=frame_scale)
             if frame is None:
                 continue
             gate = self._gates.get(key)
@@ -1657,14 +1686,37 @@ class GameSession(QObject):
         self.s.regions[key] = region.as_dict()
 
     # ------------------------------------------------------------ 内部
+    def _screen_interval(self) -> float:
+        """当前阶段/档位下两次屏幕轮询的间隔（秒）。由后台 _ScreenPoller 调用。"""
+        perf = self.s.perf()
+        interval = perf["ocr_interval_ms"] / 1000.0
+        phase = getattr(self.st, "phase", "")
+        tier = perf.get("tier")
+        very_lite = bool(getattr(self, "_very_lite", False))
+        if phase in ("InProgress", "Reconnect") and tier in ("balanced", "high"):
+            # 低配/≤8线程不再按 70~100ms 抢帧：海克斯卡只出现几秒，但 CPU 先被
+            # 主线程截图+OCR 占满时反而“卡到点不动”，体验更差。适当放到 0.12~0.20s。
+            if very_lite:
+                want = (0.20 if self.st.candidates else 0.17) if tier == "balanced" else (0.16 if self.st.candidates else 0.12)
+                interval = max(interval, want)
+            else:
+                interval = min(interval, 0.16 if self._lite and self.st.candidates else
+                               (0.10 if self._lite else (0.12 if self.st.candidates else 0.07)))
+        if phase == "ChampSelect" and self.s.overlay.champ_select:
+            if tier == "low":
+                interval = min(interval, 0.15)
+            elif tier in ("balanced", "high"):
+                if very_lite:
+                    interval = max(interval, 0.16 if tier == "balanced" else 0.12)
+                elif self._lite:
+                    interval = min(interval, 0.10)
+                else:
+                    interval = min(interval, 0.07)
+        return interval
+
     def _tick(self) -> None:
+        """UI 主线程轻量节拍：只做过期状态清理，不再同步抓屏或请求 LCU。"""
         now = time.time()
-        if now - self._last_lcu >= 0.5:
-            self._last_lcu = now
-            try:
-                self._poll_lcu()
-            except Exception as exc:  # noqa: BLE001
-                self.st.last_error = str(exc)
         # pending_pick 只是“刚点掉卡片”的短暂标记；旧版本没有过期时间，
         # 点卡后它会一直留着，导致后续海克斯轮次不推进、商店 OCR 也被跳过。
         if self.st.pending_pick and self._pending_until and now >= self._pending_until:
@@ -1697,31 +1749,6 @@ class GameSession(QObject):
             self._last_augment_rearm = now
             self._last_ocr.pop("augments", None)
             self._gates.pop("augments", None)
-        perf = self.s.perf()
-        interval = perf["ocr_interval_ms"] / 1000.0
-        # 海克斯卡只出现几秒，balanced/high 档位下：
-        #   - 还没看到候选时 70ms 轮询，尽量抢到“卡刚出现”的第一帧；
-        #   - 候选已显示后 120ms 足够（点击由全局点击检测处理），降低占用。
-        # 低配/自定义档位尊重用户设置，不强行加速。
-        if getattr(self.st, "phase", "") in ("InProgress", "Reconnect") and perf.get("tier") in ("balanced", "high"):
-            if self.st.candidates:
-                interval = min(interval, 0.16 if self._lite else 0.12)
-            else:
-                interval = min(interval, 0.10 if self._lite else 0.07)
-        # 选人阶段不在游戏内，可以比 140ms 更快；三个槽位 OCR 约 60~120ms，
-        # 用 70~100ms 轮询能明显缩短“卡面出现 → 浮层出现”的时间。
-        if getattr(self.st, "phase", "") == "ChampSelect" and self.s.overlay.champ_select:
-            tier = perf.get("tier")
-            if tier in ("balanced", "high"):
-                interval = min(interval, 0.10 if self._lite else 0.07)
-            elif tier == "low":
-                interval = min(interval, 0.15)
-        if now - self._last_screen >= interval:
-            self._last_screen = now
-            try:
-                self._poll_screen()
-            except Exception as exc:  # noqa: BLE001
-                self.st.last_error = str(exc)
 
     def _emit(self, force: bool = False) -> None:
         d = self.st.dict()
@@ -1732,3 +1759,60 @@ class GameSession(QObject):
         self._last_sig = sig
         self._last_emit = d
         self.state_changed.emit(d)
+
+
+class _LcuPoller(threading.Thread):
+    """独立线程轮询 LCU（0.5 秒一次）：网络请求/客户端发现/历史导入都不占 UI 线程。"""
+
+    def __init__(self, session: GameSession) -> None:
+        super().__init__(name="lcu-poller", daemon=True)
+        self.session = session
+        self._stop = threading.Event()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def run(self) -> None:
+        se = self.session
+        while not self._stop.is_set():
+            try:
+                now = time.time()
+                if now - se._last_lcu >= 0.5:
+                    se._last_lcu = now
+                    se._poll_lcu()
+            except Exception as exc:  # noqa: BLE001
+                se.st.last_error = str(exc)
+            self._stop.wait(0.02)
+
+
+class _ScreenPoller(threading.Thread):
+    """独立线程做屏幕捕获/缩放/差分门控/选人图预处理；OCR 仍交给 OcrWorker。
+
+    mss 的 GDI/DXGI 抓屏与 numpy 缩放如果在主线程同步执行，低配 CPU 或高分辨率下
+    一次抓 3~5 个区域就能把 UI 卡住几百毫秒，表现为“点不动软件”。放到这里后，
+    UI 线程只消费 OCR/LCU 发来的状态信号。
+    """
+
+    def __init__(self, session: GameSession) -> None:
+        super().__init__(name="screen-poller", daemon=True)
+        self.session = session
+        self._stop = threading.Event()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def run(self) -> None:
+        se = self.session
+        cap = ScreenCapture(scale=se.s.perf()["capture_scale"])
+        while not self._stop.is_set():
+            try:
+                if se._screen_enabled and se.ocr.ready:
+                    now = time.time()
+                    interval = se._screen_interval()
+                    if now - se._last_screen >= interval:
+                        se._last_screen = now
+                        cap.scale = se.s.perf()["capture_scale"]
+                        se._poll_screen(cap)
+            except Exception as exc:  # noqa: BLE001
+                se.st.last_error = str(exc)
+            self._stop.wait(0.01)

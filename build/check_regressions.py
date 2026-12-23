@@ -1501,6 +1501,66 @@ def check_auto_accept_toast_once() -> None:
     assert c.accepts == 2 and len(toasts) == 2, (c.accepts, toasts)
 
 
+def check_session_background_workers() -> None:
+    """LCU 轮询与屏幕捕获必须在后台线程，不能在 UI 主线程同步执行；低配间隔要降载。"""
+    import re
+    import threading
+    from pathlib import Path
+    from app.services.session import GameSession, _LcuPoller
+
+    src = Path(__file__).resolve().parent.parent / "app" / "services" / "session.py"
+    text = src.read_text(encoding="utf-8")
+    assert "class _LcuPoller(threading.Thread)" in text and "class _ScreenPoller(threading.Thread)" in text
+    tick_body = text.split("    def _tick(self) -> None:", 1)[1].split("    def _emit(", 1)[0]
+    assert "_poll_lcu(" not in tick_body, "_tick 不应在主线程同步轮询 LCU"
+    assert "_poll_screen(" not in tick_body, "_tick 不应在主线程同步抓屏"
+    start_body = text.split("    def start(self) -> None:", 1)[1].split("    def stop(", 1)[0]
+    assert "_LcuPoller(self)" in start_body and "_ScreenPoller(self)" in start_body
+    assert "_discover()" not in start_body, "首次发现/历史导入也不能阻塞 start()"
+    honor_body = text.split("    def _maybe_honor(self) -> None:", 1)[1].split("    def _play_again(", 1)[0]
+    assert "QTimer.singleShot(" not in honor_body and "threading.Timer" in honor_body
+    assert "se._poll_screen(cap)" in text
+
+    def mk(tier, lite, very, phase, candidates=False):
+        interval_ms = {"low": 280, "balanced": 140, "high": 110}[tier]
+        return types.SimpleNamespace(
+            s=types.SimpleNamespace(
+                perf=lambda: {"ocr_interval_ms": interval_ms, "tier": tier},
+                overlay=types.SimpleNamespace(champ_select=True, augments=True),
+            ),
+            _lite=lite, _very_lite=very, st=types.SimpleNamespace(phase=phase, candidates=candidates),
+        )
+
+    def near(a, b):
+        return abs(float(a) - float(b)) < 1e-6
+
+    assert near(GameSession._screen_interval(mk("balanced", True, True, "InProgress", False)), 0.17)
+    assert near(GameSession._screen_interval(mk("balanced", True, True, "InProgress", True)), 0.20)
+    assert near(GameSession._screen_interval(mk("balanced", True, False, "InProgress", False)), 0.10)
+    assert near(GameSession._screen_interval(mk("balanced", True, False, "InProgress", True)), 0.14)
+    assert near(GameSession._screen_interval(mk("balanced", False, False, "InProgress", False)), 0.07)
+    assert near(GameSession._screen_interval(mk("balanced", False, False, "InProgress", True)), 0.12)
+    assert near(GameSession._screen_interval(mk("low", True, True, "InProgress", False)), 0.28)
+    assert near(GameSession._screen_interval(mk("low", True, True, "ChampSelect", False)), 0.15)
+    assert near(GameSession._screen_interval(mk("balanced", True, True, "ChampSelect", False)), 0.16)
+    assert near(GameSession._screen_interval(mk("balanced", False, False, "ChampSelect", False)), 0.07)
+
+    # 真实线程冒烟：_LcuPoller 的回调不在主线程执行
+    main_ident = threading.get_ident()
+    called = []
+    fake = types.SimpleNamespace(
+        _last_lcu=0.0,
+        _poll_lcu=lambda: called.append(threading.get_ident()),
+        st=types.SimpleNamespace(last_error=""),
+    )
+    poller = _LcuPoller(fake)
+    poller.start()
+    time.sleep(0.08)
+    poller.stop()
+    poller.join(0.5)
+    assert called and all(t != main_ident for t in called), (called, main_ident)
+
+
 def main() -> int:
     check_overlay_policy()
     check_shop_text_detection()
@@ -1531,6 +1591,7 @@ def main() -> int:
     check_rewards_missions_and_claims()
     check_home_recent_and_alignment_ui_source()
     check_auto_accept_toast_once()
+    check_session_background_workers()
     check_prepare_champ_select()
     check_dock_layout()
     check_gamepanel_and_playstyles()

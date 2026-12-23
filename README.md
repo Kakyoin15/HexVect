@@ -1,6 +1,6 @@
 # HexVect
 
-《英雄联盟》国服「海克斯大乱斗」桌面助手。当前版本 1.6.2。Windows 10/11，Python + PySide6，可打包为免安装版EXE和解压缩版。
+《英雄联盟》国服「海克斯大乱斗」桌面助手。当前版本 1.6.3。Windows 10/11，Python + PySide6，可打包为免安装版EXE和解压缩版。
 
 > 本项目与 Riot Games、腾讯游戏无任何关联。所有数据来自公开统计，仅供参考。
 
@@ -39,12 +39,24 @@
 
 | 版本 | 适合 | 下载 |
 |---|---|---|
-| **安装版（推荐）** | 普通玩家：双击安装，自动创建开始菜单/桌面快捷方式与卸载入口 | [HexVect_Setup_1.6.2.exe](https://github.com/Kakyoin15/HexVect/releases/latest/download/HexVect_Setup_1.6.2.exe) |
-| **免安装版（网吧 / 绿色版）** | 解压即用；网吧、多机、U 盘 | [HexVect_Windows_v1.6.2.zip](https://github.com/Kakyoin15/HexVect/releases/latest/download/HexVect_Windows_v1.6.2.zip) |
+| **安装版（推荐）** | 普通玩家：双击安装，自动创建开始菜单/桌面快捷方式与卸载入口 | [HexVect_Setup_1.6.3.exe](https://github.com/Kakyoin15/HexVect/releases/latest/download/HexVect_Setup_1.6.3.exe) |
+| **免安装版（网吧 / 绿色版）** | 解压即用；网吧、多机、U 盘 | [HexVect_Windows_v1.6.3.zip](https://github.com/Kakyoin15/HexVect/releases/latest/download/HexVect_Windows_v1.6.3.zip) |
 
 - 安装版默认装到 `%LOCALAPPDATA%\Programs\HexVect`，**不需要管理员权限**；卸载时保留 `%APPDATA%\HexVect` 里的设置、战绩与截图。
 - 两个版本功能完全一致，使用同一个版本号；网吧/无法安装的电脑请用免安装版。
 - 未做代码签名，SmartScreen 可能提示“Windows 已保护你的电脑”：点“更多信息 → 仍要运行”即可。
+
+### 1.6.3 重点
+
+- **修复低配电脑（如 1650S 主机）对局中卡到点不动软件**：
+  - 根因不是显卡性能，而是 **UI 主线程被同步阻塞**：旧版在 25ms 主线程节拍里同步请求 LCU（0.5 秒一次，客户端忙/加载时单次可卡数百毫秒到数秒）、同步抓屏（mss 一次抓多个区域 + numpy 缩放/差分/选人图预处理），加上自动接受后 `sleep(300ms)` 也在主线程；低配 CPU 会被直接占满，3060/4060 主机 CPU 更强所以不明显。
+  - 新增 `_LcuPoller` 后台线程：LCU 状态轮询、首次客户端发现、首次历史导入全部移出 UI 线程；
+  - 新增 `_ScreenPoller` 后台线程：自带 `ScreenCapture`，屏幕抓取、缩放、`FrameGate` 差分、选人卡二值化/2x 预处理全部在后台完成，UI 线程只消费信号；
+  - `_tick` 只保留轻量状态过期检查；自动点赞后的延迟返回房间不再用 `QTimer.singleShot`（后台线程无 Qt 定时器），改为 `threading.Timer`；自动接受的 300ms 延时也不再阻塞 UI。
+  - 低配自动降载：`≤8 线程` 或选择「低配优先」的机器进入 `_very_lite`，对局中海克斯轮询间隔从 0.07~0.10s 放宽到 0.12~0.20s、选人 0.12~0.16s；切换性能档位时 `_lite/_very_lite` 立即重算。
+  - 验证：后台模拟 LCU 阻塞 0.8 秒时 UI 定时器仍稳定 20ms 节拍（1 秒 49 次、最大间隔 21ms）；回归 47 项通过。
+- **低配电脑使用建议**：设置 → 性能 → 低配优先；游戏设为无边框；关掉壁纸/自定义背景与不用的浮层；若仍卡，把 `%APPDATA%\HexVect\perf.log` 发给开发者（>0.8 秒卡顿会自动记录各线程栈）。
+- 1.6.2 / 1.6.1 的全部修复保留。
 
 ### 1.6.2 重点
 

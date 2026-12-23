@@ -1,6 +1,6 @@
 # Codebuddy 接手说明
 
-最后更新：2026-12-22 · 当前版本：**1.6.2**
+最后更新：2026-12-22 · 当前版本：**1.6.3**
 
 ## 0. 最重要的事
 
@@ -85,6 +85,20 @@ python app/tools/build_dataset.py
   - 重识别 0.4s，balanced/quality 下 InGame 轮询约 100ms。
 - 用一张 2560×1440 的真实三选一截图测试，3 张名字全部识别正确。
 - 回归新增“描述行不能生成候选”断言。
+
+### 1.6.3（已完成）
+
+- 背景：用户反馈 1650S 低配主机对局时“卡到点不动软件”，3060/4060 正常；根因是 UI 主线程同步执行了 LCU 请求、抓屏/numpy 预处理与自动接受 sleep。
+- `session.py`：
+  - 新增 `_LcuPoller(threading.Thread)`（0.5s 轮询 `_poll_lcu`）与 `_ScreenPoller(threading.Thread)`（独立 `ScreenCapture`，按 `_screen_interval` 调 `_poll_screen(cap)`）；`start()` 启动两者（不再同步 `_discover()`）；`stop()` 停两者；
+  - `_tick` 删除 LCU/screen 同步块，仅保留 pending_pick / 候选 1.5s 过期 / 海克斯门控重置；`_poll_screen(cap=None)` 使用后台线程自带的 cap；
+  - `_maybe_honor` 中 `QTimer.singleShot(1500, self._play_again)` → `threading.Timer(1.5, ...)`（worker 线程无 Qt 定时器）；
+  - 新增 `_very_lite = tier=="low" or cpu_threads<=8`；`_screen_interval()` 统一计算：very_lite 对局 0.17/0.20s、选人 0.16s（high 0.12）；lite 保持 0.10/0.14s、选人 0.10s；非 lite 0.07/0.12s、选人 0.07s；low 档 0.28s、选人 0.15s；`refresh_perf()` 重新计算 `_lite/_very_lite`；
+  - 验证脚本 `.tmp/test_worker_ui.py`：LCU 阻塞 0.8s 时 UI 20ms 定时器 1s 内 49 次、最大间隔 21.2ms，回调线程非主线程。
+- 回归新增 `check_session_background_workers`（源检查 + 间隔表 + `_LcuPoller` 线程冒烟），共 47 项通过。
+- 版本 `1.6.3`；交付：`release/HexVect_Windows_1.6.3/HexVect/`、`release/HexVect_Windows_v1.6.3.zip`（74.2MB，SHA256 `134926A13101FB7835562F0D6B2556AFB0129D7F0C374640D76FDA7B1590CAA8`）、`release/HexVect_Setup_1.6.3.exe`（55.7MB，SHA256 `62DE49E45BB3CFC2A27466DFA5A8441B336DE7F6A2174F093C2D5BF393D83DCD`）；`HexVect.exe` SHA256 `4873D59D70AC0B1E237D39517157B17DAC930758CB059959B953EB3198605C7B`。
+- 更新说明：`docs/RELEASE_v1.6.3.md`；GitHub 需新建 Release v1.6.3（或更新 latest）。
+- 后续若仍卡：优先看 `%APPDATA%\HexVect\perf.log` 的 stall 栈（>0.8s 记录）；次要嫌疑：HUD 主线程渲染（gamepanel/shop/overlay）或显卡驱动/DWM 合成，可再针对性下放/节流。
 
 ### 1.6.2（已完成）
 
@@ -556,7 +570,7 @@ E:\HaiDouAssistant
 不解析封包、不改客户端文件、不做反作弊对抗。不要删除用户数据目录
 %APPDATA%\HexVect，也不要直接删除 dist/release/_stale_builds。
 
-当前版本 1.6.2，当前任务是：
+当前版本 1.6.3，当前任务是：
 【在这里写你要它做的事】
 
 工作流程：
