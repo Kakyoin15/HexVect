@@ -1,6 +1,6 @@
 # HexVect
 
-《英雄联盟》国服「海克斯大乱斗」桌面助手。当前版本 1.6.3。Windows 10/11，Python + PySide6，可打包为免安装版EXE和解压缩版。
+《英雄联盟》国服「海克斯大乱斗」桌面助手。当前版本 1.6.4。Windows 10/11，Python + PySide6，可打包为免安装版EXE和解压缩版。
 
 > 本项目与 Riot Games、腾讯游戏无任何关联。所有数据来自公开统计，仅供参考。
 
@@ -39,12 +39,23 @@
 
 | 版本 | 适合 | 下载 |
 |---|---|---|
-| **安装版（推荐）** | 普通玩家：双击安装，自动创建开始菜单/桌面快捷方式与卸载入口 | [HexVect_Setup_1.6.3.exe](https://github.com/Kakyoin15/HexVect/releases/latest/download/HexVect_Setup_1.6.3.exe) |
-| **免安装版（网吧 / 绿色版）** | 解压即用；网吧、多机、U 盘 | [HexVect_Windows_v1.6.3.zip](https://github.com/Kakyoin15/HexVect/releases/latest/download/HexVect_Windows_v1.6.3.zip) |
+| **安装版（推荐）** | 普通玩家：双击安装，自动创建开始菜单/桌面快捷方式与卸载入口 | [HexVect_Setup_1.6.4.exe](https://github.com/Kakyoin15/HexVect/releases/latest/download/HexVect_Setup_1.6.4.exe) |
+| **免安装版（网吧 / 绿色版）** | 解压即用；网吧、多机、U 盘 | [HexVect_Windows_v1.6.4.zip](https://github.com/Kakyoin15/HexVect/releases/latest/download/HexVect_Windows_v1.6.4.zip) |
 
 - 安装版默认装到 `%LOCALAPPDATA%\Programs\HexVect`，**不需要管理员权限**；卸载时保留 `%APPDATA%\HexVect` 里的设置、战绩与截图。
 - 两个版本功能完全一致，使用同一个版本号；网吧/无法安装的电脑请用免安装版。
 - 未做代码签名，SmartScreen 可能提示“Windows 已保护你的电脑”：点“更多信息 → 仍要运行”即可。
+
+### 1.6.4 重点
+
+- **修复“识别不到客户端、重启游戏/助手也连不上”**：
+  - 旧版 `_poll_lcu` 一旦持有失效的 `LcuClient`（客户端重启、换端口、加载中请求超时），`phase()` 永久返回空也不会丢弃旧连接、不再重新发现 → 软件一直“未连接”；现在连续 3 次空响应（约 1.5 秒）自动丢弃旧 client 并立即重新发现；
+  - 旧版找到第一个 lockfile 就直接返回，若旧安装目录残留失效 lockfile，会永远挡住新客户端的发现；现在对每个候选 lockfile / 进程参数做 `alive()` 验证，失效的自动跳过继续找；
+  - 发现范围扩大：扫描本机**全部盘符**（不再写死 C~F）的 Riot Games / WeGameApps / WeGame / 腾讯游戏 / Program Files 等常见目录（有界深度，不拖慢低配机），并补充更多 WeGame 默认路径；
+  - 移除“没找到客户端后 20 秒内不再扫描”的负缓存，客户端启动后最多约 5 秒即可自动连上；
+  - 若客户端以管理员身份运行导致进程参数读取被拒绝，失败提示会明确给出“请右键 HexVect 以管理员身份运行”。
+- **首页新增「重新检测客户端」按钮**：点击后立即清空旧连接与发现缓存，在后台线程重新扫描本机所有盘符的 lockfile 与 `LeagueClientUx` 进程并验证在线状态；按钮变“检测中…”，完成/失败都有 toast 与运行日志提示，不卡界面；未连接时的副标题也会提示可用该按钮。
+- 1.6.3 的低配卡顿修复（LCU/抓屏后台线程）及 1.6.2/1.6.1 的全部内容保留。
 
 ### 1.6.3 重点
 

@@ -135,6 +135,8 @@ class GameSession(QObject):
         self._last_discover = 0.0
         self._last_lcu = 0.0
         self._last_screen = 0.0
+        self._client_fail_count = 0
+        self._manual_redetect = False
         self._last_phase = ""
         self._honored = False
         self._played_again = False
@@ -314,8 +316,28 @@ class GameSession(QObject):
                 pass
 
     # ------------------------------------------------------------ LCU
+    def redetect_client(self) -> None:
+        """首页“重新检测客户端”按钮：立即清空旧连接/扫描缓存并在后台重新发现。
+
+        不在这里直接调用 lcu.discover（扫盘/验证 alive 可能耗时），
+        而是把 _last_lcu/_last_discover 归零唤醒 _LcuPoller，由后台线程马上执行。
+        """
+        self._manual_redetect = True
+        self._client_fail_count = 0
+        try:
+            lcu.invalidate_discovery_cache()
+        except Exception:  # noqa: BLE001
+            pass
+        self.client = None
+        self.st.connected = False
+        self._last_discover = 0.0
+        self._last_lcu = 0.0
+        self.st.last_error = ""
+        self._emit()
+
     def _discover(self) -> None:
         self._last_discover = time.time()
+        manual = bool(getattr(self, "_manual_redetect", False))
         if self.s.lcu.auto_discover:
             found = lcu.discover(self.s.lcu.install_dir)
         else:
@@ -325,6 +347,11 @@ class GameSession(QObject):
                 self.log.emit("warn", "客户端已断开")
             self.client = None
             self.st.connected = False
+            if manual:
+                note = getattr(lcu, "LAST_DISCOVER_NOTE", "") or "未找到客户端"
+                self.log.emit("warn", f"重新检测未找到客户端：{note}")
+                self.toast.emit(f"未检测到客户端：{note}")
+                self._manual_redetect = False
             self._emit()
             return
         client, src = found
@@ -332,6 +359,7 @@ class GameSession(QObject):
             self.client = client
             self.st.connected = True
             self.st.lcu_source = src
+            self._client_fail_count = 0
             s = client.summoner() or {}
             name = s.get("gameName") or s.get("displayName") or ""
             tag = s.get("tagLine") or ""
@@ -343,11 +371,19 @@ class GameSession(QObject):
             self.s.player_name = name
             self.s.player_tag = tag
             self.log.emit("info", f"已连接客户端（{src}），召唤师 {self.st.summoner}")
+            if manual:
+                self.toast.emit(f"已重新连接客户端（{src}）")
+                self._manual_redetect = False
             self._cache_self_icon()
             self._import_history()
         else:
             self.client = None
             self.st.connected = False
+            if manual:
+                note = "发现客户端端口但未响应（可能客户端尚未登录完成或正在启动）"
+                self.log.emit("warn", f"重新检测失败：{note}")
+                self.toast.emit(f"未检测到客户端：{note}")
+                self._manual_redetect = False
         self._emit()
 
     def _fill_champ_select_identity(self, parsed: Dict[str, Any]) -> None:
@@ -481,10 +517,30 @@ class GameSession(QObject):
 
     def _poll_lcu(self) -> None:
         if not self.client:
-            if time.time() - self._last_discover > 5:
+            self.st.connected = False
+            # 手动点“重新检测客户端”时 _last_discover/_last_lcu 已被归零，马上重新扫描；
+            # 自动模式下每 5 秒发现一次（发现失败不再被 20 秒负缓存卡住）。
+            wait = 0.0 if getattr(self, "_manual_redetect", False) else 5.0
+            if time.time() - self._last_discover >= wait:
                 self._discover()
             return
         phase = self.client.phase()
+        if not phase:
+            # 旧版 client 一旦非空就永不重新发现：客户端重启/换端口后 phase 一直空，
+            # 软件会永久停在“未连接”。连续 3 次请求失败（约 1.5 秒）就丢弃旧 client 重连。
+            self._client_fail_count = int(getattr(self, "_client_fail_count", 0)) + 1
+            if self._client_fail_count >= 3:
+                self.client = None
+                self.st.connected = False
+                self._client_fail_count = 0
+                self._last_discover = 0.0
+                self._last_lcu = 0.0
+                self.st.last_error = "客户端连接失联，正在自动重新检测"
+                self.log.emit("warn", "客户端连接失联，正在自动重新检测…")
+                self._emit()
+            return
+        self._client_fail_count = 0
+        self.st.connected = True
         if phase != self._last_phase:
             old_phase = self._last_phase
             self._last_phase = phase

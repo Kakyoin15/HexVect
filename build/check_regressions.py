@@ -1561,6 +1561,86 @@ def check_session_background_workers() -> None:
     assert called and all(t != main_ident for t in called), (called, main_ident)
 
 
+def check_client_redetect_and_discovery() -> None:
+    """首页重新检测按钮、自定义盘符发现、失联自动重连。"""
+    import tempfile
+    from pathlib import Path
+    from app.services import lcu
+    from app.services.session import GameSession
+
+    root = Path(__file__).resolve().parent.parent
+    home = (root / "app" / "ui" / "pages" / "home.py").read_text(encoding="utf-8")
+    assert "重新检测客户端" in home and "_redetect_client" in home and "redetect_btn" in home
+    assert "self.session, \"redetect_client\"" in home
+    lcu_src = (root / "app" / "services" / "lcu.py").read_text(encoding="utf-8")
+    assert "def invalidate_discovery_cache" in lcu_src and "DRIVE_ROOT_NAMES" in lcu_src
+    assert "def _available_drives" in lcu_src and "def _find_lockfiles_on_drives" in lcu_src
+    assert "LAST_DISCOVER_NOTE" in lcu_src
+    assert "for drive in (\"C:\", \"D:\", \"E:\", \"F:\")" not in lcu_src, "盘符不能写死 C~F"
+    sess_src = (root / "app" / "services" / "session.py").read_text(encoding="utf-8")
+    assert "def redetect_client" in sess_src and "_client_fail_count >= 3" in sess_src
+    assert "客户端连接失联，正在自动重新检测" in sess_src
+
+    # 发现逻辑：自定义盘符/中文子目录 + 限制深度扫描能命中 lockfile；不存在时不再缓存 20 秒
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td) / "WeGameApps" / "英雄联盟" / "LeagueClient"
+        base.mkdir(parents=True)
+        lf = base / "lockfile"
+        lf.write_text("LeagueClient:12345:54321:secret-token:https", encoding="utf-8")
+        found = lcu._scan_lockfiles_under([Path(td) / "WeGameApps"], depth=2)
+        assert lf in found, found
+        assert lcu.parse_lockfile(lf) == (54321, "secret-token")
+        fast = lcu._find_lockfiles_fast([str(Path(td) / "WeGameApps" / "英雄联盟")])
+        assert lf in fast, fast
+        assert lcu._lock_in_dir(base) == lf
+        lcu.invalidate_discovery_cache()
+        # 不存在的目录扫描返回空（可重复调用，无负缓存阻塞）
+        assert lcu._scan_lockfiles_under([Path(td) / "not-exist"], depth=2) == []
+        assert lcu._lock_in_dir(Path(td) / "not-exist") is None
+
+    # 失联自动重连：连续 3 次 phase 为空 → 丢弃旧 client、清零发现计时并告警
+    class DeadClient:
+        def phase(self):
+            return ""
+
+    logs = []
+    emitted = []
+    obj = types.SimpleNamespace(
+        client=DeadClient(),
+        _client_fail_count=0,
+        st=types.SimpleNamespace(connected=True, last_error=""),
+        _emit=lambda *a, **k: emitted.append(1),
+        log=types.SimpleNamespace(emit=lambda *a: logs.append(a)),
+        _last_discover=123.0,
+        _last_lcu=123.0,
+        _manual_redetect=False,
+    )
+    GameSession._poll_lcu(obj)
+    GameSession._poll_lcu(obj)
+    assert obj.client is not None and obj._client_fail_count == 2
+    GameSession._poll_lcu(obj)
+    assert obj.client is None and not obj.st.connected and obj._last_discover == 0.0 and obj._last_lcu == 0.0
+    assert any("失联" in str(x) for x in logs), logs
+
+    # 手动重新检测：清空旧 client/缓存并标记 manual，下一次轮询立即 discover，不等 5 秒
+    called = []
+    obj2 = types.SimpleNamespace(
+        client=object(),
+        _client_fail_count=2,
+        _manual_redetect=False,
+        st=types.SimpleNamespace(connected=True, last_error="旧错误"),
+        _emit=lambda *a, **k: None,
+        _last_discover=123.0,
+        _last_lcu=123.0,
+        _discover=lambda: called.append(1),
+    )
+    GameSession.redetect_client(obj2)
+    assert obj2.client is None and not obj2.st.connected and obj2._manual_redetect is True
+    assert obj2._last_discover == 0.0 and obj2._last_lcu == 0.0 and obj2.st.last_error == ""
+    GameSession._poll_lcu(obj2)
+    assert called == [1], called
+
+
 def main() -> int:
     check_overlay_policy()
     check_shop_text_detection()
@@ -1592,6 +1672,7 @@ def main() -> int:
     check_home_recent_and_alignment_ui_source()
     check_auto_accept_toast_once()
     check_session_background_workers()
+    check_client_redetect_and_discovery()
     check_prepare_champ_select()
     check_dock_layout()
     check_gamepanel_and_playstyles()

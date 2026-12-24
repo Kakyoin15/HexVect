@@ -1,7 +1,7 @@
 ; HexVect 安装版（Inno Setup 7）
 ; 默认安装到当前用户目录，不需要管理员权限；卸载保留 %APPDATA%\HexVect 的设置/战绩/截图。
 #ifndef AppVersion
-  #define AppVersion "1.6.3"
+  #define AppVersion "1.6.4"
 #endif
 #define AppName "HexVect"
 #define AppPublisher "Kakyoin15"

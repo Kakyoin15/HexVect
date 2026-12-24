@@ -233,6 +233,13 @@ class HomePage(QWidget):
         launch.setCursor(Qt.CursorShape.PointingHandCursor)
         launch.clicked.connect(self._launch_client)
         top_row.addWidget(launch)
+        self.redetect_btn = QPushButton("重新检测客户端")
+        self.redetect_btn.setFixedHeight(34)
+        self.redetect_btn.setMinimumWidth(118)
+        self.redetect_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.redetect_btn.setToolTip("立即重新扫描本机所有盘符的 lockfile 与 LeagueClientUx 进程，判断客户端是否在线")
+        self.redetect_btn.clicked.connect(self._redetect_client)
+        top_row.addWidget(self.redetect_btn)
         content.addLayout(top_row)
 
         # 工具按钮单独一行右对齐：窄窗口（最小 1040）时不再把“工具箱/设置”挤出窗口
@@ -263,6 +270,28 @@ class HomePage(QWidget):
         row.addLayout(content, 1)
         p.box.addLayout(row)
         return p
+
+    def _redetect_client(self) -> None:
+        """不重启软件，立即重新检测电脑上的客户端进程/在线状态（扫描在后台线程执行）。"""
+        fn = getattr(self.session, "redetect_client", None)
+        if not callable(fn):
+            toast("当前会话不支持重新检测", 2400)
+            return
+        try:
+            fn()
+        except Exception as exc:  # noqa: BLE001
+            toast(f"重新检测失败：{exc}", 3200)
+            return
+        self.cmd_title.setText("正在重新检测客户端…")
+        if hasattr(self, "redetect_btn"):
+            self.redetect_btn.setText("检测中…")
+        if hasattr(self, "cmd_dot"):
+            self.cmd_dot.setStyleSheet(f"color: {T().accent}; font-size: 11px;")
+        self.cmd_sub.setText(
+            "正在后台扫描所有盘符的 lockfile 与 LeagueClientUx 进程，判断客户端是否在线；"
+            "若客户端以管理员身份运行，请同样以管理员身份运行 HexVect"
+        )
+        toast("正在重新检测客户端…", 2000)
 
     def _on_launch_mode(self, _idx: int) -> None:
         mode = self.launch_mode.currentData() or "auto"
@@ -448,11 +477,13 @@ class HomePage(QWidget):
         connected = bool(st.get("connected"))
         phase = st.get("phase") or ""
         self.cmd_title.setText("客户端已连接" if connected else "游戏客户端未连接")
+        if hasattr(self, "redetect_btn"):
+            self.redetect_btn.setText("重新检测客户端")
         if hasattr(self, "cmd_dot"):
             self.cmd_dot.setStyleSheet(f"color: {T().accent if connected else T().text3}; font-size: 11px;")
         self.cmd_sub.setText(
             f"当前阶段：{PHASE_CN.get(phase, phase)} · 启动客户端后自动读取对局、战绩与海克斯数据"
-            if connected else "启动客户端后自动读取对局、战绩与海克斯数据"
+            if connected else "未检测到客户端？点「重新检测客户端」立即重新扫描；若客户端以管理员身份运行，请同样以管理员身份运行本软件"
         )
 
 
@@ -634,11 +665,13 @@ class HomePage(QWidget):
         phase = st.get("phase") or ""
         if hasattr(self, "cmd_title"):
             self.cmd_title.setText("客户端已连接" if connected else "游戏客户端未连接")
+        if hasattr(self, "redetect_btn"):
+            self.redetect_btn.setText("重新检测客户端")
         if hasattr(self, "cmd_dot"):
             self.cmd_dot.setStyleSheet(f"color: {T().accent if connected else T().text3}; font-size: 11px;")
             self.cmd_sub.setText(
                 f"当前阶段：{PHASE_CN.get(phase, phase)} · 启动客户端后自动读取对局、战绩与海克斯数据"
-                if connected else "启动客户端后自动读取对局、战绩与海克斯数据"
+                if connected else "未检测到客户端？点「重新检测客户端」立即重新扫描；若客户端以管理员身份运行，请同样以管理员身份运行本软件"
             )
     
         label = PHASE_CN.get(phase, phase or "未连接")

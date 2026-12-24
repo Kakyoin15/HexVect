@@ -1,6 +1,6 @@
 # Codebuddy 接手说明
 
-最后更新：2026-12-22 · 当前版本：**1.6.3**
+最后更新：2026-12-22 · 当前版本：**1.6.4**
 
 ## 0. 最重要的事
 
@@ -85,6 +85,24 @@ python app/tools/build_dataset.py
   - 重识别 0.4s，balanced/quality 下 InGame 轮询约 100ms。
 - 用一张 2560×1440 的真实三选一截图测试，3 张名字全部识别正确。
 - 回归新增“描述行不能生成候选”断言。
+
+### 1.6.4（已完成）
+
+- 客户端识别失败修复（用户反馈 1650S 机器重启游戏/助手都识别不到）：
+  - `lcu.py` 发现逻辑重写：
+    - `COMMON_DIRS` 扩充；新增 `DRIVE_ROOT_NAMES`、`_available_drives()`（psutil 分区，回退 A-Z 存在盘符）、`_lock_in_dir()`、`_find_lockfiles_fast()`、`_scan_lockfiles_under(roots, depth=2, max_entries=80)`（跳过 Logs/Cache/GPUCache 等目录）、`_find_lockfiles_on_drives()`；
+    - `find_lockfile` 不再使用 20 秒负缓存，每次重新扫描；新增 `invalidate_discovery_cache()`；
+    - `_process_candidates()` 检查 LeagueClientUx 进程周围 5 个 lockfile 位置 + 命令行参数；记录 `_PROC_ACCESS_DENIED`（管理员权限不匹配）；`find_from_process()` 保留兼容；
+    - `discover()` 收集所有候选（指定/常见目录、进程、全盘符扫描）并逐个 `LcuClient.alive()` 验证，跳过失效/残留 lockfile；失败写 `LAST_DISCOVER_NOTE`（含盘符、解析失败/未响应、权限提示）。
+  - `session.py`：
+    - `__init__` 加 `_client_fail_count=0`、`_manual_redetect=False`；
+    - `_poll_lcu`：无 client 时若 manual 立即 discover 否则每 5 秒；`phase()` 连续 3 次为空 → 丢弃旧 client、connected=False、`_last_discover=0`、`_last_lcu=0`、日志告警、`_emit()`（修复旧 client 永不重连）；phase 成功重置失败计数并置 connected=True；
+    - `redetect_client()`：UI 调用，设 manual、清缓存、client=None、connected=False、`_last_discover/_last_lcu=0`、`_emit()`；由于 `_LcuPoller` 0.02s 循环会立刻发现并 discover，不在 UI 线程做扫描；
+    - `_discover()`：手动模式下成功 toast “已重新连接客户端（来源）”、失败 toast “未检测到客户端：LAST_DISCOVER_NOTE”，并写日志、清 manual 标记；成功后才 `_import_history()`。
+  - `home.py`：命令栏新增 `self.redetect_btn = QPushButton("重新检测客户端")`（默认按钮样式，高 34、最小宽 118），点击 `_redetect_client()` 调 `session.redetect_client()`、标题临时“正在重新检测客户端… / 检测中…”、toast；`on_state` 恢复按钮文字并在未连接副标题提示“点重新检测；管理员权限一致”。注意 HomePage 有两个 on_state 定义（后者覆盖前者），两处都更新了。
+- 回归新增 `check_client_redetect_and_discovery`（临时目录扫描/解析、失联 3 次自动重连、手动 redetect 立即 discover、源码检查），共 48 项通过；`.tmp/test_redetect_ui.py` 验证首页按钮 1600/1040 布局与真实 discover 耗时（约 1.1s，后台线程执行）。
+- 交付：`release/HexVect_Windows_1.6.4/HexVect/`、`release/HexVect_Windows_v1.6.4.zip`（74.2MB，SHA256 `3D891DA131762494C8BAA5465AC0C518E2F35A9D7690B673F92FC49E8CD4E954`）、`release/HexVect_Setup_1.6.4.exe`（55.7MB，SHA256 `864FE696CCA072430D43B5F70B3D81A0663765560F2980D744D68EB35E852E29`）；`HexVect.exe` SHA256 `2DBFDFEC6D0DCA737445AB0044A3F39B7B9756CA78447F17441EA1C2B7A75BFF`。
+- 说明：`docs/RELEASE_v1.6.4.md`；GitHub 需新建 Release v1.6.4 并上传两个文件。
 
 ### 1.6.3（已完成）
 
@@ -570,7 +588,7 @@ E:\HaiDouAssistant
 不解析封包、不改客户端文件、不做反作弊对抗。不要删除用户数据目录
 %APPDATA%\HexVect，也不要直接删除 dist/release/_stale_builds。
 
-当前版本 1.6.3，当前任务是：
+当前版本 1.6.4，当前任务是：
 【在这里写你要它做的事】
 
 工作流程：

@@ -25,14 +25,40 @@ COMMON_DIRS = [
     r"D:\Riot Games\League of Legends",
     r"E:\Riot Games\League of Legends",
     r"C:\Program Files\腾讯游戏\英雄联盟",
+    r"C:\Program Files (x86)\腾讯游戏\英雄联盟",
+    r"D:\腾讯游戏\英雄联盟",
+    r"E:\腾讯游戏\英雄联盟",
     r"D:\WeGameApps\英雄联盟",
     r"D:\WeGameApps\英雄联盟\LeagueClient",
     r"C:\WeGameApps\英雄联盟",
     r"E:\WeGameApps\英雄联盟",
-    r"C:\Program Files (x86)\腾讯游戏\英雄联盟",
-    r"D:\腾讯游戏\英雄联盟",
-    r"E:\腾讯游戏\英雄联盟",
+    r"F:\WeGameApps\英雄联盟",
+    r"D:\WeGame\英雄联盟",
+    r"D:\WeGame\games\英雄联盟",
+    r"C:\WeGame\英雄联盟",
+    r"C:\WeGame\games\英雄联盟",
+    r"D:\英雄联盟",
+    r"E:\英雄联盟",
+    r"F:\英雄联盟",
 ]
+
+# 驱动扫描时只在这些常见目录下做有限深度查找（避免全盘遍历拖慢低配机/机械盘）
+DRIVE_ROOT_NAMES = (
+    "Riot Games",
+    "WeGameApps",
+    "WeGame",
+    "腾讯游戏",
+    "英雄联盟",
+    "League of Legends",
+    "Games",
+    os.path.join("Program Files", "腾讯游戏"),
+    os.path.join("Program Files (x86)", "腾讯游戏"),
+    os.path.join("Program Files", "Riot Games"),
+    os.path.join("Program Files (x86)", "Riot Games"),
+    os.path.join("Program Files", "WeGameApps"),
+    os.path.join("Program Files (x86)", "WeGameApps"),
+    os.path.join("Games", "WeGameApps"),
+)
 
 
 def _b64(user: str) -> str:
@@ -423,39 +449,159 @@ class LcuClient:
 
 
 # ---------------------------------------------------------------- 发现
+# 发现失败时给界面/日志看的诊断说明（不参与连接判断）
+LAST_DISCOVER_NOTE = ""
+_LAST_SCAN_DRIVES: List[str] = []
+_PROC_ACCESS_DENIED = False
 _LOCK_CACHE: Tuple[float, Optional[Path]] = (0.0, None)
 
 
-def find_lockfile(extra_dirs: Optional[List[str]] = None) -> Optional[Path]:
-    global _LOCK_CACHE
-    dirs: List[str] = []
-    if extra_dirs:
-        dirs.extend([d for d in extra_dirs if d])
-    dirs.extend(COMMON_DIRS)
-    for base in dirs:
-        for name in ("lockfile", os.path.join("LeagueClient", "lockfile")):
-            p = Path(base) / name
-            if p.exists():
-                return p
-    # Riot Client / WeGame 变体：扫盘符浅层目录
-    import time as _time
+def invalidate_discovery_cache() -> None:
+    """清掉发现缓存；首页“重新检测客户端”会调用，保证立刻重新扫描。"""
+    global _LOCK_CACHE, _PROC_ACCESS_DENIED
+    _LOCK_CACHE = (0.0, None)
+    _PROC_ACCESS_DENIED = False
 
-    if not extra_dirs and _time.time() - _LOCK_CACHE[0] < 20:
-        return _LOCK_CACHE[1]
-    for drive in ("C:", "D:", "E:", "F:"):
-        for root in (f"{drive}\\Riot Games", f"{drive}\\WeGameApps", f"{drive}\\腾讯游戏", f"{drive}\\Program Files\\腾讯游戏"):
-            try:
-                p = Path(root)
-                if not p.exists():
-                    continue
-                for child in p.iterdir():
-                    for cand in (child / "lockfile", child / "LeagueClient" / "lockfile"):
-                        if cand.exists():
-                            return cand
-            except Exception:  # noqa: BLE001
+
+def _available_drives() -> List[str]:
+    """返回本机可用盘符（如 ['C:', 'D:', 'G:']），不再写死 C~F。"""
+    out: List[str] = []
+    try:
+        import psutil
+
+        for part in psutil.disk_partitions(all=False):
+            opts = (part.opts or "").lower()
+            if "cdrom" in opts:
                 continue
-    if not extra_dirs:
-        _LOCK_CACHE = (_time.time(), None)
+            mp = (part.mountpoint or "").rstrip("\\/")
+            if len(mp) == 2 and mp[1] == ":":
+                out.append(mp.upper())
+    except Exception:  # noqa: BLE001
+        pass
+    if not out:
+        import string
+
+        for ch in string.ascii_uppercase:
+            if os.path.exists(f"{ch}:\\"):
+                out.append(f"{ch}:")
+    seen: set = set()
+    res: List[str] = []
+    for d in out:
+        if d not in seen:
+            seen.add(d)
+            res.append(d)
+    return res
+
+
+def _lock_in_dir(base: Path) -> Optional[Path]:
+    for cand in (base / "lockfile", base / "LeagueClient" / "lockfile"):
+        try:
+            if cand.is_file():
+                return cand
+        except OSError:
+            continue
+    return None
+
+
+def _find_lockfiles_fast(extra_dirs: Optional[List[str]] = None) -> List[Path]:
+    """先查已知安装目录 + 用户指定目录（毫秒级）。"""
+    bases: List[str] = []
+    if extra_dirs:
+        bases.extend([d for d in extra_dirs if d])
+    bases.extend(COMMON_DIRS)
+    out: List[Path] = []
+    seen: set = set()
+    for base in bases:
+        try:
+            lf = _lock_in_dir(Path(base))
+        except Exception:  # noqa: BLE001
+            lf = None
+        if lf is not None:
+            key = str(lf).lower()
+            if key not in seen:
+                seen.add(key)
+                out.append(lf)
+    return out
+
+
+def _scan_lockfiles_under(roots: List[Path], depth: int = 2, max_entries: int = 80) -> List[Path]:
+    """在给定根目录下最多向下找 depth 层，找 lockfile；有界扫描避免拖慢低配机。"""
+    found: List[Path] = []
+    seen_files: set = set()
+    seen_dirs: set = set()
+    skip_names = {
+        "logs", "cache", "gpucache", "code cache", "node_modules", "locales",
+        "resources", "shader_cache", "webcache", "cef", "data",
+    }
+
+    def add(lf: Path) -> None:
+        key = str(lf).lower()
+        if key not in seen_files:
+            seen_files.add(key)
+            found.append(lf)
+
+    def walk(d: Path, level: int) -> None:
+        try:
+            dkey = str(d).lower()
+        except Exception:  # noqa: BLE001
+            dkey = str(d)
+        if dkey in seen_dirs:
+            return
+        seen_dirs.add(dkey)
+        lf = _lock_in_dir(d)
+        if lf is not None:
+            add(lf)
+        if level >= depth:
+            return
+        try:
+            with os.scandir(d) as it:
+                count = 0
+                for e in it:
+                    count += 1
+                    if count > max_entries:
+                        break
+                    try:
+                        if not e.is_dir(follow_symlinks=False):
+                            continue
+                        if e.name.startswith(".") or e.name.lower() in skip_names:
+                            continue
+                        walk(Path(e.path), level + 1)
+                    except OSError:
+                        continue
+        except OSError:
+            return
+
+    for r in roots:
+        try:
+            if r.is_dir():
+                walk(r, 0)
+        except OSError:
+            continue
+    return found
+
+
+def _find_lockfiles_on_drives(drives: List[str]) -> List[Path]:
+    roots: List[Path] = []
+    for drive in drives:
+        for name in DRIVE_ROOT_NAMES:
+            roots.append(Path(f"{drive}\\{name}"))
+    return _scan_lockfiles_under(roots, depth=2)
+
+
+def find_lockfile(extra_dirs: Optional[List[str]] = None) -> Optional[Path]:
+    """查找 lockfile：已知目录 → 全盘符常见根目录（有界深度）。每次重新检查，不缓存“没找到”。"""
+    global _LOCK_CACHE, _LAST_SCAN_DRIVES
+    fast = _find_lockfiles_fast(extra_dirs)
+    if fast:
+        _LOCK_CACHE = (time.time(), fast[0])
+        return fast[0]
+    drives = _available_drives()
+    _LAST_SCAN_DRIVES = list(drives)
+    slow = _find_lockfiles_on_drives(drives)
+    if slow:
+        _LOCK_CACHE = (time.time(), slow[0])
+        return slow[0]
+    _LOCK_CACHE = (time.time(), None)
     return None
 
 
@@ -469,14 +615,27 @@ def parse_lockfile(path: Path) -> Optional[Tuple[int, str]]:
     return None
 
 
-def find_from_process() -> Optional[Tuple[int, str]]:
-    """从 LeagueClientUx 进程命令行里取 --app-port / --remoting-auth-token（只读进程参数，不碰游戏进程）。"""
+def _process_candidates() -> List[Tuple[int, str, str]]:
+    """收集 LeagueClientUx / LeagueClient 进程可用的 (port, token, 来源)。
+
+    先尝试从进程 exe 所在目录找 lockfile（不依赖 cmdline 权限）；
+    再尝试读进程命令行参数。客户端以管理员身份运行而助手不是管理员时，
+    这里可能读不到参数，会记录 _PROC_ACCESS_DENIED 供界面提示。
+    """
+    global _PROC_ACCESS_DENIED
+    out: List[Tuple[int, str, str]] = []
     try:
         import psutil
     except Exception:  # noqa: BLE001
-        return None
-    # 只按进程名过滤，命中后才读 cmdline。
-    # 对全部进程读 cmdline 会触发权限检查，单次可达 0.8–2 秒，是切页卡顿的元凶。
+        return out
+    seen_tokens: set = set()
+
+    def add(port: int, token: str, src: str) -> None:
+        key = (int(port), str(token))
+        if key not in seen_tokens:
+            seen_tokens.add(key)
+            out.append((int(port), str(token), src))
+
     for proc in psutil.process_iter(["name"]):
         try:
             name = (proc.info.get("name") or "").lower()
@@ -484,33 +643,111 @@ def find_from_process() -> Optional[Tuple[int, str]]:
                 continue
             try:
                 exe = Path(proc.exe())
-                for cand in (exe.parent / "lockfile", exe.parent.parent / "lockfile",
-                             exe.parent / "LeagueClient" / "lockfile"):
-                    if cand.exists():
+                for cand in (
+                    exe.parent / "lockfile",
+                    exe.parent.parent / "lockfile",
+                    exe.parent / "LeagueClient" / "lockfile",
+                    exe.parent.parent / "LeagueClient" / "lockfile",
+                    exe.parent.parent.parent / "lockfile",
+                ):
+                    if cand.is_file():
                         parsed = parse_lockfile(cand)
                         if parsed:
-                            return parsed
-            except Exception:  # noqa: BLE001
-                pass
-            cmd = " ".join(proc.cmdline() or [])
+                            add(parsed[0], parsed[1], f"进程目录 lockfile: {cand}")
+            except Exception as exc:  # noqa: BLE001
+                if "access" in str(exc).lower() or "denied" in str(exc).lower():
+                    _PROC_ACCESS_DENIED = True
+            try:
+                cmd = " ".join(proc.cmdline() or [])
+            except Exception as exc:  # noqa: BLE001
+                if "access" in str(exc).lower() or "denied" in str(exc).lower():
+                    _PROC_ACCESS_DENIED = True
+                cmd = ""
             port = re.search(r"--app-port=(\d+)", cmd)
             token = re.search(r"--remoting-auth-token=([\w-]+)", cmd)
             if port and token:
-                return int(port.group(1)), token.group(1)
+                add(int(port.group(1)), token.group(1), "LeagueClientUx 进程参数")
         except Exception:  # noqa: BLE001
             continue
+    return out
+
+
+def find_from_process() -> Optional[Tuple[int, str]]:
+    """从 LeagueClientUx 进程命令行/进程目录里取 --app-port / --remoting-auth-token（只读）。"""
+    cands = _process_candidates()
+    if cands:
+        return cands[0][0], cands[0][1]
     return None
 
 
 def discover(extra_dir: str = "") -> Optional[Tuple[LcuClient, str]]:
-    lf = find_lockfile([extra_dir] if extra_dir else None)
-    if lf:
+    """发现并验证在线客户端：候选 lockfile / 进程参数逐个 alive() 验证，跳过失效残留。
+
+    旧实现找到第一个 lockfile 就直接返回，若旧安装目录残留了 lockfile（端口失效），
+    即使新客户端在别的目录运行也永远连不上；现在会继续尝试后续候选与进程参数。
+    """
+    global LAST_DISCOVER_NOTE, _LAST_SCAN_DRIVES, _PROC_ACCESS_DENIED
+    _PROC_ACCESS_DENIED = False
+    extra = [extra_dir] if extra_dir else None
+    tried: set = set()
+    notes: List[str] = []
+    seen_lf: set = set()
+
+    def try_candidate(port: int, token: str, src: str):
+        key = (int(port), str(token))
+        if key in tried:
+            return None
+        tried.add(key)
+        try:
+            client = LcuClient(int(port), str(token))
+            if client.alive():
+                return client, src
+        except Exception:  # noqa: BLE001
+            pass
+        return None
+
+    similar: List[Tuple[int, str, str]] = []
+
+    def add_lock(lf: Path, source_prefix: str = "") -> None:
+        lk = str(lf).lower()
+        if lk in seen_lf:
+            return
+        seen_lf.add(lk)
         parsed = parse_lockfile(lf)
-        if parsed:
-            return LcuClient(*parsed), f"lockfile: {lf}"
-    proc = find_from_process()
-    if proc:
-        return LcuClient(*proc), "进程参数"
+        if not parsed:
+            notes.append(f"{lf} 解析失败（客户端可能尚未写完或权限不足）")
+            return
+        similar.append((parsed[0], parsed[1], f"{source_prefix}lockfile: {lf}"))
+
+    # 1) 用户指定目录 + 常见安装目录（最快）
+    for lf in _find_lockfiles_fast(extra):
+        add_lock(lf)
+
+    # 2) 进程 exe 目录 / 命令行参数
+    for port, token, src in _process_candidates():
+        similar.append((port, token, src))
+
+    # 3) 全盘符常见目录有界扫描（覆盖 WeGame/腾讯自定义安装盘，如 G:/H:）
+    drives = _available_drives()
+    _LAST_SCAN_DRIVES = list(drives)
+    for lf in _find_lockfiles_on_drives(drives):
+        add_lock(lf)
+
+    for port, token, src in similar:
+        hit = try_candidate(port, token, src)
+        if hit:
+            return hit
+        notes.append(f"{src} 未响应")
+
+    drive_txt = "、".join(d.rstrip(":") for d in drives) or "无"
+    parts_note = "；".join(notes[-2:]) if notes else "未找到客户端 lockfile，也未发现可读取的 LeagueClientUx 进程"
+    if _PROC_ACCESS_DENIED:
+        parts_note += "；读取 LeagueClientUx 进程参数被拒绝（权限不足）"
+    suffix = f"（已扫描盘符 {drive_txt}"
+    if _PROC_ACCESS_DENIED:
+        suffix += "；客户端可能以管理员身份运行，请右键 HexVect 选择“以管理员身份运行”"
+    suffix += "）"
+    LAST_DISCOVER_NOTE = parts_note + suffix
     return None
 
 
