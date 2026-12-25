@@ -1,12 +1,12 @@
 # Codebuddy 接手说明
 
-最后更新：2026-12-24 · 当前版本：**1.6.5**
+最后更新：2026-12-25 · 当前版本：**1.6.6**
 
 ## 0. 最重要的事
 
 - **项目根目录是 `E:\HaiDouAssistant`**，不是 WorkBuddy 的 space 目录
   （`C:\Users\<用户名>\WorkBuddy\spaces\2026_12_01_14-29-25` 只是会话工作区，不是源码）。
-- 版本号在 `app/core/paths.py` 的 `VERSION`，当前为 `1.6.2`。
+- 版本号在 `app/core/paths.py` 的 `VERSION`，当前为 `1.6.6`。
 - 项目已建立 git：基线提交 `6bf8e02`，回退标签 `v1.0.105`、`v1.1.0` … `v1.6.1`。改代码前先确认 `git status` 干净；出问题用 `git diff` / `git checkout v1.0.105` 回退。
 - **不要删除**：
   - `%APPDATA%\HexVect\`：用户设置、战绩、日志、截图。
@@ -85,6 +85,21 @@ python app/tools/build_dataset.py
   - 重识别 0.4s，balanced/quality 下 InGame 轮询约 100ms。
 - 用一张 2560×1440 的真实三选一截图测试，3 张名字全部识别正确。
 - 回归新增“描述行不能生成候选”断言。
+
+### 1.6.6（已完成，合并发布 1.6.5 + 1.6.6）
+
+- **游戏库 26.24 复核/更新**：
+  - 数据日期仍为 2026-12-20 快照（veyra-assist 统计源已 410），`meta.json` 增加 `aramkit.verifiedAt=2026-12-25` 复核记录；
+  - 本地 235 条海克斯已包含 26.24 新银海克斯「闪光弹」(1187，desc/图标/分轮胜率/104 英雄适配完整) 与「闪闪现现」(1348)，与 aramkit.cn 2026-12-25 公开榜单（16.24，235 条）一致；`docs/data-source.md` 计数 234→235；
+  - 回归 `check_dataset_snapshot_current` 断言闪光弹/闪闪现现字段、图标与英雄适配存在；`check_four_augments_hotkeys` 增加 OCR 命中这两个名字及「白银」后缀的测试。
+- **局内侧栏消除底部大片空白**：
+  - 根因：停靠/边缘模式下 `dock.py` 给侧栏分配整列游戏高度，`GameSideOverlay` 沿用基类 `_apply_dock_geometry` 把窗口撑满槽位高度（实测 920px），而布局内容仅 383~403px；
+  - `gamepanel.py` 新增 `_fit_dock_height(hint, max_h)` 与 `_apply_dock_geometry` 覆写：停靠时解除固定尺寸、按布局 `sizeHint` 收紧高度（夹在 180px 与槽高之间）、顶部贴齐停靠槽；`_apply_width` 停靠时不再反复锁宽；
+  - 验证：停靠 920px 槽位时窗口变为 383px（套路）/403px（海克斯），内容超过槽位时才封顶；`check_dock_layout` 新增高度计算断言。
+- **1.6.5 更新合并**：`docs/RELEASE_v1.6.6.md` 为合并发布说明（包含 4 海克斯 OCR、移除游戏内召唤师技能推荐框、Alt+1/2/3 关闭浮层修复全部内容）；README 下载链接与版本号统一到 1.6.6。
+- 回归通过；版本 1.6.6。
+- 交付：`release/HexVect_Windows_1.6.6/HexVect/`、`release/HexVect_Windows_v1.6.6.zip`（74.2MB，SHA256 `0E803CE71759AB76BE6000616BB36249BBF8031A6EFA22D219DC94396E149D72`）、`release/HexVect_Setup_1.6.6.exe`（55.7MB，SHA256 `033F881C337DC663784B575121AB9395D696A16CE3001E81155CFBA91B6FC70B`）；`HexVect.exe` SHA256 `202AAEB9FCC2D0547E5139143FD6637B7AFB3E9E80073F77D5E92995675E2F40`。
+- 说明：`docs/RELEASE_v1.6.6.md` 为 1.6.5 + 1.6.6 合并发布说明；GitHub 新建 Release v1.6.6 并上传 Setup 与 zip（v1.6.5 未单独发 Release）。
 
 ### 1.6.5（已完成）
 

@@ -893,6 +893,16 @@ def check_dock_layout() -> None:
     assert er and all(x >= 0 and x + w <= 1920 and y >= 0 and y + h <= 1080 for x, y, w, h in er.values())
     tab = dock.edge_tab_rect(mon)
     assert tab[0] == 0 and tab[2] == 30 and tab[1] > 0
+    # 局内侧栏停靠时不能撑满整列游戏高度：内容短就按内容收紧，内容高才封顶到槽位
+    from pathlib import Path
+    from app.ui.overlay.gamepanel import GameSideOverlay
+
+    fit = GameSideOverlay._fit_dock_height
+    assert fit(403, 920) == 403, "侧栏内容只有 403px 时应收紧到 403px，不留底部空白"
+    assert fit(1200, 920) == 920, "内容超过停靠槽时封顶到槽高"
+    assert fit(10, 920) == 180, "内容极少时保留最小可读高度"
+    gp_src = (Path(__file__).resolve().parent.parent / "app" / "ui" / "overlay" / "gamepanel.py").read_text(encoding="utf-8")
+    assert "def _apply_dock_geometry" in gp_src and "def _fit_dock_height" in gp_src
 
 
 def check_first_recommend_pick_rate() -> None:
@@ -1265,7 +1275,8 @@ def check_dev_mode_hidden() -> None:
 
 
 def check_dataset_snapshot_current() -> None:
-    """数据包需跟到当前公开统计快照（2026-12-20，26.24 / DDragon 16.24.1）。"""
+    """数据包需跟到当前公开统计快照（2026-12-20，26.24 / DDragon 16.24.1），含 26.24 新银海克斯闪光弹。"""
+    from pathlib import Path
     from app.services.dataset import get_dataset
 
     ds = get_dataset()
@@ -1277,6 +1288,21 @@ def check_dataset_snapshot_current() -> None:
     assert int(counts.get("champions") or 0) >= 170 and int(counts.get("augments") or 0) >= 230, counts
     assert ds.champ(157) and ds.champ(157).get("wr") is not None
     assert len(ds.augments) >= 230
+
+    # 银色海克斯「闪光弹」（id 1187）与「闪闪现现」必须随库分发：名称/品质/描述/图标/样本/适配都要有
+    root = Path(__file__).resolve().parent.parent
+    flash = next((a for a in ds.augments if int(a.get("id") or 0) == 1187), None)
+    assert flash is not None and flash.get("name") == "闪光弹", "缺少银色海克斯 闪光弹"
+    assert flash.get("rarity") == "silver", flash.get("rarity")
+    assert "闪现" in str(flash.get("desc") or ""), flash.get("desc")
+    assert flash.get("wr") is not None and int(flash.get("n") or 0) > 0, flash
+    assert flash.get("icon") and (root / "app" / "data" / str(flash["icon"])).exists(), flash.get("icon")
+    assert any(
+        "1187" in ((det or {}).get("all") or {}) for det in (ds.hero_details or {}).values()
+    ), "闪光弹缺少英雄维度适配数据"
+    shiny = next((a for a in ds.augments if a.get("name") == "闪闪现现"), None)
+    assert shiny is not None and shiny.get("rarity") == "silver", shiny
+    assert (root / "app" / "data" / str(shiny.get("icon") or "")).exists(), shiny.get("icon")
 
 
 def check_rewards_missions_and_claims() -> None:
@@ -1693,6 +1719,24 @@ def check_four_augments_hotkeys() -> None:
     lines2 = [Line(text="升级: 贪欲九头蛇", conf=0.94, x=lines[3].x, y=60, w=lines[3].w, h=16)] + lines[:3]
     ids2, _, _ = obj._augment_read(OcrResult(lines=lines2, img_w=img_w, img_h=img_h))
     assert by_name["升级：贪欲九头蛇"] in ids2
+
+    # 26.24 新银海克斯「闪光弹」/「闪闪现现」必须能被 OCR 命中到正确 id（不能被深红钴蓝闪光的模糊匹配抢走）
+    assert by_name.get("闪光弹") == 1187, by_name.get("闪光弹")
+    for new_name, new_id in (("闪光弹", 1187), ("闪闪现现", by_name.get("闪闪现现"))):
+        assert new_id, new_name
+        pair = [
+            Line(text=new_name, conf=0.95, x=300, y=60, w=95, h=16),
+            Line(text="虚幻武器", conf=0.95, x=620, y=60, w=95, h=16),
+        ]
+        got, _, _ = obj._augment_read(OcrResult(lines=pair, img_w=img_w, img_h=img_h))
+        assert new_id in got and len(got) == 2, (new_name, got, new_id)
+        # 品质后缀粘在卡名后（"闪光弹 白银"）也要正确识别
+        pair2 = [
+            Line(text=f"{new_name} 白银", conf=0.93, x=300, y=60, w=130, h=16),
+            Line(text="虚幻武器", conf=0.95, x=620, y=60, w=95, h=16),
+        ]
+        got2, _, _ = obj._augment_read(OcrResult(lines=pair2, img_w=img_w, img_h=img_h))
+        assert new_id in got2 and len(got2) == 2, (new_name, got2, new_id)
 
     # 热键冲突：默认 Alt+1/2/3 被悬浮窗占用后，备战席 Alt+1..5 不再响应这三个键
     ov = types.SimpleNamespace(hotkey_aug="Alt+1", hotkey_shop="Alt+2", hotkey_damage="Alt+3")

@@ -5,7 +5,7 @@
 | 文件 | 说明 |
 | --- | --- |
 | `champions.json` | 173 条：`id / alias / name / title / tags / rangeType / attackRange / tier / rank / wr / pr / n / profile` |
-| `augments.json` | 234 条：`id / name / rarity(prismatic·gold·silver) / desc / wr / delta / n / tier / stages{1..4} / icon` |
+| `augments.json` | 235 条：`id / name / rarity(prismatic·gold·silver) / desc / wr / delta / n / tier / stages{1..4} / icon`；已含 26.24 新银色海克斯「闪光弹」(1187) 与「闪闪现现」(1348) |
 | `hero_details.json` | 英雄维度明细：`all{augId:{wr,pr,n,rank,tier}}`、`stages{1..4}`、`pairs[]`、`itemLinks[]` |
 | `items.json` | 装备：`name / total / tags / boots / starter` |
 | `balance.json` | 大乱斗专属平衡：`entries{champId:[{stat,value}]}` + `source/verified` |

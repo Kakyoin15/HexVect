@@ -454,9 +454,48 @@ class GameSideOverlay(OverlayWindow):
 
     # ---------------------------------------------------------------- anchor
     def _apply_width(self) -> None:
+        if self._dock is not None:
+            return
         sw = self.screen_rect()[2]
         w = max(300, min(390, int(sw * 0.235)))
         self.setFixedWidth(w)
+
+    @staticmethod
+    def _fit_dock_height(hint: int, max_h: int) -> int:
+        """停靠高度：按内容收紧，夹在 [180, 停靠槽高度] 之间。"""
+        return max(180, min(max(1, int(max_h)), int(hint)))
+
+    def _apply_dock_geometry(self) -> None:
+        """停靠时只占内容高度，不撑满整个游戏窗口。
+
+        停靠槽给的是整列游戏高度（890~1080px），但侧栏实际内容通常只有
+        300~500px；如果直接把窗口设成槽高度，内容下面会空出一大块，既难看
+        又会挡住游戏空白区域上的点击。这里按布局真实内容收紧高度，顶部贴齐
+        停靠槽。
+        """
+        if self._dock is None:
+            return
+        x, y, w, max_h = self._dock
+        w, max_h = max(1, int(w)), max(1, int(max_h))
+        # 解除 _apply_width / fit_content 可能留下的固定尺寸，避免 Qt 把窗口
+        # 夹回旧高度或旧宽度。
+        if self.minimumWidth() != 0 or self.maximumWidth() < 16777215:
+            self.setMinimumWidth(0)
+            self.setMaximumWidth(16777215)
+        if self.minimumHeight() != 0 or self.maximumHeight() < 16777215:
+            self.setMinimumHeight(0)
+            self.setMaximumHeight(16777215)
+        lay = self.layout()
+        if lay is not None:
+            lay.invalidate()
+            lay.activate()
+            hint = max(0, int(lay.sizeHint().height()))
+        else:
+            hint = max(0, int(self.sizeHint().height()))
+        h = self._fit_dock_height(hint, max_h)
+        geo = (int(x), int(y), w, h)
+        if self.geometry().getRect() != geo:
+            self.setGeometry(*geo)
 
     def anchor_panel(self, in_champ: Optional[bool] = None) -> None:
         if in_champ is not None:

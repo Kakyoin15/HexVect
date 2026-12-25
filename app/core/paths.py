@@ -8,7 +8,7 @@ from pathlib import Path
 APP_NAME = "HexVect"
 APP_NAME_OLD = "HaiDouAssistant"
 APP_CN = "HexVect"
-VERSION = "1.6.5"
+VERSION = "1.6.6"
 
 # app/core/paths.py -> app/
 PKG_ROOT = Path(__file__).resolve().parent.parent
