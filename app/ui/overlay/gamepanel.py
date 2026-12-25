@@ -1,4 +1,4 @@
-"""游戏内侧栏：键位 + 召唤师技能推荐 + 套路/海克斯数据。
+"""游戏内侧栏：套路/海克斯数据 + 选人队友（不再显示召唤师技能推荐框）。
 
 默认只在 InProgress/Reconnect 显示，位置左上；商店在右，海克斯三选一在中，
 互不遮挡。面板内容全部来自本地战绩与随包离线数据。
@@ -13,7 +13,6 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWi
 
 from ...core.config import Settings
 from ...core.theme import TIER_COLORS, wr_color
-from ...services.builds import recommend_spells
 from ...services.dataset import get_dataset
 from ...services.playstyles import build_playstyles, champion_augments
 from ...services.session import GameSession
@@ -63,7 +62,6 @@ class GameSideOverlay(OverlayWindow):
         self._picked_cache: tuple = ()
         self._playstyles: List[Dict[str, Any]] = []
         self._augs: List[Dict[str, Any]] = []
-        self._spell_info: Dict[str, Any] = {"rows": [], "scope": "none", "games": 0}
         self._players: List[Dict[str, Any]] = []
         self._premade_groups: List[Any] = []
         self._team_key: tuple = ()
@@ -80,22 +78,7 @@ class GameSideOverlay(OverlayWindow):
         lay.setContentsMargins(10, 8, 10, 10)
         lay.setSpacing(5)
 
-        # ---- 键位 + 召唤师技能
-        head = QHBoxLayout()
-        head.setSpacing(5)
-        head.addWidget(Label("键位与召唤师技能", 11, 700, T().text))
-        head.addStretch(1)
-        self.scope_chip = Chip("本地样本", T().text3, T().bg3, size=7)
-        self.scope_chip.setFixedHeight(20)
-        head.addWidget(self.scope_chip)
-        lay.addLayout(head)
-
-        self.key_lbl = Label("", 10, 700, TEAL)
-        lay.addWidget(self.key_lbl)
-        self.spell_box = QVBoxLayout()
-        self.spell_box.setContentsMargins(0, 0, 0, 0)
-        self.spell_box.setSpacing(3)
-        lay.addLayout(self.spell_box)
+        # 游戏内不再显示召唤师技能推荐框；直接进入队友/套路与海克斯内容。
         self.team_row = QWidget()
         self.team_lay = QVBoxLayout(self.team_row)
         self.team_lay.setContentsMargins(0, 2, 0, 2)
@@ -187,7 +170,6 @@ class GameSideOverlay(OverlayWindow):
         if cid != self._champ_key:
             self._champ_key = cid
             self.champ = self.ds.champ(cid) if cid else None
-            self._render_spells()
             self._render_champion()
         if new_ic:
             if self._render_select(st):
@@ -350,70 +332,6 @@ class GameSideOverlay(OverlayWindow):
         self.tab_aug.set_style("海克斯", active if self.tab == "aug" else idle,
                                TEAL_SOFT if self.tab == "aug" else T().bg3)
 
-    def _render_spells(self) -> None:
-        clear_layout(self.spell_box)
-        champ = self.champ or {}
-        main_key = str(self.s.flash.main_key or "D").upper()
-        other_key = "F" if main_key == "D" else "D"
-        secondary = "雪球" if str(champ.get("rangeType") or "") == "melee" else "疾跑"
-        self.key_lbl.setText(f"{main_key} 闪现   ·   {other_key} {secondary}")
-
-        compact = self._compact()
-        info = recommend_spells(int(champ.get("id") or 0) or None, 2 if compact else 3, champ)
-        self._spell_info = info
-        scope = info.get("scope")
-        self.scope_chip.setVisible(not compact)
-        if scope == "champion":
-            self.scope_chip.set_style(f"本英雄样本 {info.get('games', 0)}", T().text3, T().bg3)
-        elif scope == "all":
-            self.scope_chip.set_style(f"全对局样本 {info.get('games', 0)}", T().text3, T().bg3)
-        else:
-            self.scope_chip.set_style("通用推荐", T().text3, T().bg3)
-
-        for i, row in enumerate(info.get("rows") or []):
-            self.spell_box.addWidget(self._spell_row(row, first=i == 0, compact=compact))
-
-    def _spell_row(self, row: Dict[str, Any], first: bool = False, compact: bool = False) -> QWidget:
-        w = QWidget()
-        if first:
-            w.setObjectName("SpellFirst")
-            w.setStyleSheet(
-                "QWidget#SpellFirst { border: 1px solid rgba(63,198,192,0.55); border-radius: 7px;"
-                " background: rgba(63,198,192,0.09); }"
-            )
-        lay = QVBoxLayout(w)
-        lay.setContentsMargins(4 if compact else 6, 2 if compact else 3, 4 if compact else 6, 2 if compact else 3)
-        lay.setSpacing(1)
-        top = QHBoxLayout()
-        top.setSpacing(4)
-        top.addWidget(Label(str(row.get("label") or ""), 9 if compact else 10, 700 if first else 500,
-                            TEAL if first else T().text3))
-        if first and not compact:
-            top.addWidget(Chip("推荐", TEAL, TEAL_SOFT, size=7))
-        top.addStretch(1)
-        lay.addLayout(top)
-        if row.get("wr") is None:
-            metrics = "样本不足，按定位给通用组合" if compact else "本地样本不足，先按英雄定位给通用组合"
-            color = T().text3
-        else:
-            if compact:
-                # 窄栏也要完整显示“胜率/选取/收益率”和百分号，宁可换成两行也不缩写成“益”
-                metrics = (
-                    f"胜率 {float(row.get('wr')) * 100:.1f}% · 选取 {float(row.get('pr') or 0) * 100:.1f}%\n"
-                    f"收益率 {float(row.get('ret') or 0) * 100:+.1f}%"
-                )
-            else:
-                metrics = (
-                    f"胜率 {fmt_pct(row.get('wr'), 1)}  ·  选取 {fmt_pct(row.get('pr'), 1)}"
-                    f"  ·  收益率 {float(row.get('ret') or 0) * 100:+.1f}%"
-                )
-            # 首选亮色（白/浅青），其余灰字，避免所有推荐项看起来一样重。
-            color = T().text if first else T().text3
-        lb = Label(metrics, 8, 500 if first else 400, color)
-        lb.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        lay.addWidget(lb)
-        return w
-
     def _render_champion(self) -> None:
         champ = self.champ or {}
         cid = int(champ.get("id") or 0)
@@ -544,7 +462,7 @@ class GameSideOverlay(OverlayWindow):
         if in_champ is not None:
             self._in_champ = bool(in_champ)
         self._apply_width()
-        for sub in (self.spell_box, self.style_box):
+        for sub in (self.style_box,):
             try:
                 sub.invalidate()
                 sub.activate()

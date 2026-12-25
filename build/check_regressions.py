@@ -424,12 +424,20 @@ def check_augment_two_cards_publish() -> None:
 
 
 def check_augment_slots_ok() -> None:
-    """三张卡落在标准列位时，商店开着也可以单帧发布；偏太多则必须两帧。"""
+    """3/4 张卡落在标准列位时，商店开着也可以单帧发布；偏太多则必须两帧。"""
     ok = GameSession._augment_slots_ok
     assert ok({1: (0.30, 0.37), 2: (0.50, 0.37), 3: (0.70, 0.37)})
     assert not ok({1: (0.15, 0.37), 2: (0.50, 0.37), 3: (0.85, 0.37)})
     assert not ok({1: (0.30, 0.37), 2: (0.50, 0.37)})
-    assert not ok({1: (0.24, 0.37), 2: (0.42, 0.37), 3: (0.60, 0.37), 4: (0.78, 0.37)})
+    # 4 选 1 时中心约 0.21/0.40/0.60/0.79；实测截图 (0.24/0.42/0.60/0.78) 应判为标准列位
+    assert ok({1: (0.24, 0.37), 2: (0.42, 0.37), 3: (0.60, 0.37), 4: (0.78, 0.37)})
+    assert ok({1: (0.21, 0.37), 2: (0.40, 0.37), 3: (0.60, 0.37), 4: (0.79, 0.37)})
+    assert not ok({1: (0.10, 0.37), 2: (0.30, 0.37), 3: (0.55, 0.37), 4: (0.85, 0.37)})
+    # 4 卡布局只读到 3 张时应触发增强图兜底
+    pf = GameSession._augment_partial_four
+    assert pf({1: (0.21, 0.37), 2: (0.40, 0.37), 3: (0.60, 0.37)})
+    assert pf({1: (0.40, 0.37), 2: (0.60, 0.37), 3: (0.79, 0.37)})
+    assert not pf({1: (0.30, 0.37), 2: (0.50, 0.37), 3: (0.70, 0.37)})
 
 
 def check_screen_downscale() -> None:
@@ -626,7 +634,7 @@ def check_short_augment_ocr() -> None:
     import types as _types
 
     from app.services.dataset import get_dataset
-    from app.services.ocr import Line, OcrResult, compact
+    from app.services.ocr import Line, OcrResult, compact, compact
     from app.services.screen import DEFAULT_REGIONS
     from app.services.session import GameSession
 
@@ -1462,9 +1470,10 @@ def check_home_recent_and_alignment_ui_source() -> None:
     dlg = (root / "app" / "ui" / "dialogs" / "borderless.py").read_text(encoding="utf-8")
     assert "不再重复提醒" in dlg and "borderless_reminder = False" in dlg
     gp = (root / "app" / "ui" / "overlay" / "gamepanel.py").read_text(encoding="utf-8")
-    assert 'f"胜率 {float(row.get(\'wr\')) * 100:.1f}% · 选取 ' in gp, "窄栏技能文案缺少完整词/百分号"
-    assert "收益率 {float(row.get('ret') or 0) * 100:+.1f}%" in gp
-    assert 'f"胜{float(row.get(\'wr\')) * 100:.1f}' not in gp, "旧的缩写‘胜/选/益’应已移除"
+    # 游戏内不再显示召唤师技能推荐框（键位/技能推荐/scope chip/spell_box 全部移除）
+    assert "recommend_spells" not in gp and "spell_box" not in gp and "_render_spells" not in gp, "局内侧栏仍残留召唤师技能推荐"
+    assert "键位与召唤师技能" not in gp and "scope_chip" not in gp and "key_lbl" not in gp
+    assert "build_playstyles" in gp and "_render_style" in gp, "套路/海克斯内容应保留"
 
 
 def check_auto_accept_toast_once() -> None:
@@ -1641,6 +1650,70 @@ def check_client_redetect_and_discovery() -> None:
     assert called == [1], called
 
 
+def check_four_augments_hotkeys() -> None:
+    """4 个海克斯一次识别全 + Alt+1/2/3 关闭浮层不被自动重显/备战席冲突。"""
+    import types
+    from pathlib import Path
+    from app.services import hotkeys
+    from app.services.dataset import get_dataset
+    from app.services.ocr import Line, OcrResult, compact
+    from app.services.screen import DEFAULT_REGIONS
+    from app.services.session import GameSession
+
+    root = Path(__file__).resolve().parent.parent
+    reg = DEFAULT_REGIONS["augments"]
+    assert reg.x <= 0.13 and reg.x + reg.w >= 0.87, reg
+    sess_src = (root / "app" / "services" / "session.py").read_text(encoding="utf-8")
+    assert "regions_schema = 3" in sess_src and "(0.19, 0.34, 0.62, 0.13)" in sess_src
+
+    # 用截图实测 4 卡位置（1920×1080 下标题中心约 0.212/0.403/0.597/0.786）构造 OCR 结果
+    ds = get_dataset()
+    by_name = {a["name"]: int(a["id"]) for a in ds.augments}
+    compact_names = {compact(a["name"]): a["name"] for a in ds.augments}
+    obj = types.SimpleNamespace(
+        _regions={"augments": reg}, _augment_names=list(by_name), _compact_name=compact_names, _name_to_id=by_name,
+    )
+    obj._augment_read = types.MethodType(GameSession._augment_read, obj)
+    names4 = ["虚幻武器", "循环往复", "珠光手镯", "升级：贪欲九头蛇"]
+    img_w, img_h = 1459, 140
+    xs = [0.212, 0.403, 0.597, 0.786]
+    lines = []
+    for nm, ax in zip(names4, xs):
+        cx = (ax - reg.x) / reg.w * img_w
+        w = 95 if len(nm) >= 5 else 65
+        lines.append(Line(text=nm, conf=0.95, x=int(cx - w / 2), y=60, w=w, h=16))
+    res = OcrResult(lines=lines, img_w=img_w, img_h=img_h)
+    ids, pos, confident = obj._augment_read(res)
+    assert len(ids) == 4, ids
+    assert by_name["升级：贪欲九头蛇"] in ids and by_name["虚幻武器"] in ids
+    assert len(pos) == 4
+    assert confident, "4 张高置信应可单帧直接发布"
+
+    # OCR 把全角冒号/空格写歪时也要落到「升级：贪欲九头蛇」
+    lines2 = [Line(text="升级: 贪欲九头蛇", conf=0.94, x=lines[3].x, y=60, w=lines[3].w, h=16)] + lines[:3]
+    ids2, _, _ = obj._augment_read(OcrResult(lines=lines2, img_w=img_w, img_h=img_h))
+    assert by_name["升级：贪欲九头蛇"] in ids2
+
+    # 热键冲突：默认 Alt+1/2/3 被悬浮窗占用后，备战席 Alt+1..5 不再响应这三个键
+    ov = types.SimpleNamespace(hotkey_aug="Alt+1", hotkey_shop="Alt+2", hotkey_damage="Alt+3")
+    assert hotkeys.claimed_alt_digits(ov) == {0x31, 0x32, 0x33}
+    ov2 = types.SimpleNamespace(hotkey_aug="Alt+4", hotkey_shop="Ctrl+Q", hotkey_damage="Alt+5")
+    assert hotkeys.claimed_alt_digits(ov2) == {0x34, 0x35}
+    hk_src = (root / "app" / "services" / "hotkeys.py").read_text(encoding="utf-8")
+    assert "claimed = claimed_alt_digits(self.s.overlay)" in hk_src and "if vk in claimed:" in hk_src
+
+    # 手动关闭后抑制自动重显：hud 记录 hidden 状态并在 on_state 里 replace(plan...)
+    hud_src = (root / "app" / "ui" / "overlay" / "hud.py").read_text(encoding="utf-8")
+    assert "_hidden_aug_sig" in hud_src and "_hidden_shop" in hud_src and "_hidden_post" in hud_src
+    assert "replace(" in hud_src and "_drop_from_active_dock" in hud_src
+    assert "已关闭{label}浮层" in hud_src
+    # 对局内备战席热键不应再触发换人/提示
+    fake = types.SimpleNamespace(st=types.SimpleNamespace(phase="InProgress", bench=[1, 2]))
+    GameSession.swap_bench(fake, 0)  # 非选人阶段直接返回，不抛错不弹 toast
+    mw_src = (root / "app" / "ui" / "main_window.py").read_text(encoding="utf-8")
+    assert 'getattr(self.session.st, "phase", "") == "ChampSelect"' in mw_src
+
+
 def main() -> int:
     check_overlay_policy()
     check_shop_text_detection()
@@ -1673,6 +1746,7 @@ def main() -> int:
     check_auto_accept_toast_once()
     check_session_background_workers()
     check_client_redetect_and_discovery()
+    check_four_augments_hotkeys()
     check_prepare_champ_select()
     check_dock_layout()
     check_gamepanel_and_playstyles()

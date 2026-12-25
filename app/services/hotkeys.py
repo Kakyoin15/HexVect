@@ -1,7 +1,7 @@
 """全局快捷键：Windows GetAsyncKeyState 轮询，不注册热键也不抢焦点。"""
 from __future__ import annotations
 
-from typing import Dict
+from typing import Dict, Set
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
@@ -11,6 +11,8 @@ KEY_VK: Dict[str, int] = {
     "F1": 0x70, "F2": 0x71, "F3": 0x72, "F4": 0x73, "F5": 0x74, "F6": 0x75,
     "F7": 0x76, "F8": 0x77, "F9": 0x78, "F10": 0x79, "F11": 0x7A, "F12": 0x7B,
 }
+
+OVERLAY_HOTKEYS = ("aug", "shop", "damage")
 
 
 def _parse(combo: str):
@@ -22,6 +24,21 @@ def _parse(combo: str):
         elif p in KEY_VK:
             vk = KEY_VK[p]
     return mods, vk
+
+
+def claimed_alt_digits(overlay) -> Set[int]:
+    """被悬浮窗热键占用的 Alt+数字 虚拟键码。
+
+    旧版 Alt+1/2/3 既触发「开关海克斯/装备/赛后浮层」，又会触发备战席换人
+    （HotkeyManager 里硬编码的 Alt+1..5），结果关浮层时还叠加换人请求/提示，
+    看起来像快捷键失效。悬浮窗热键优先，备战席不能再响应被占用的 Alt+数字。
+    """
+    out: Set[int] = set()
+    for name in OVERLAY_HOTKEYS:
+        mods, vk = _parse(getattr(overlay, f"hotkey_{name}", "") or "")
+        if vk and mods == {"ALT"} and 0x30 <= vk <= 0x39:
+            out.add(vk)
+    return out
 
 
 class HotkeyManager(QObject):
@@ -41,14 +58,16 @@ class HotkeyManager(QObject):
             import ctypes
 
             user = ctypes.windll.user32
-            for name in ("aug", "shop", "damage"):
+            alt = bool(user.GetAsyncKeyState(0x12) & 0x8000)
+            ctrl = bool(user.GetAsyncKeyState(0x11) & 0x8000)
+            shift = bool(user.GetAsyncKeyState(0x10) & 0x8000)
+            claimed = claimed_alt_digits(self.s.overlay)
+            for name in OVERLAY_HOTKEYS:
                 combo = getattr(self.s.overlay, f"hotkey_{name}", "") or ""
                 mods, vk = _parse(combo)
                 if not vk:
+                    self._last[name] = False
                     continue
-                alt = bool(user.GetAsyncKeyState(0x12) & 0x8000)
-                ctrl = bool(user.GetAsyncKeyState(0x11) & 0x8000)
-                shift = bool(user.GetAsyncKeyState(0x10) & 0x8000)
                 down = bool(user.GetAsyncKeyState(vk) & 0x8000)
                 ok = down and ("ALT" not in mods or alt) and ("CTRL" not in mods or ctrl) and ("SHIFT" not in mods or shift)
                 if ok and not mods:
@@ -57,10 +76,14 @@ class HotkeyManager(QObject):
                 self._last[name] = ok
                 if ok and not prev:
                     self.triggered.emit(name)
-            # 快速换英雄：Alt+1..5 对应备战席第 1..5 个
+            # 快速换英雄：Alt+1..5 对应备战席第 1..5 个；被悬浮窗热键占用的数字跳过
             for i in range(5):
                 key_name = f"bench{i}"
-                down = bool(user.GetAsyncKeyState(0x31 + i) & 0x8000)
+                vk = 0x31 + i
+                if vk in claimed:
+                    self._last[key_name] = False
+                    continue
+                down = bool(user.GetAsyncKeyState(vk) & 0x8000)
                 ok = down and alt and not ctrl and not shift
                 prev = self._last.get(key_name, False)
                 self._last[key_name] = ok

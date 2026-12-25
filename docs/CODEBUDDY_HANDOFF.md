@@ -1,6 +1,6 @@
 # Codebuddy 接手说明
 
-最后更新：2026-12-22 · 当前版本：**1.6.4**
+最后更新：2026-12-24 · 当前版本：**1.6.5**
 
 ## 0. 最重要的事
 
@@ -85,6 +85,25 @@ python app/tools/build_dataset.py
   - 重识别 0.4s，balanced/quality 下 InGame 轮询约 100ms。
 - 用一张 2560×1440 的真实三选一截图测试，3 张名字全部识别正确。
 - 回归新增“描述行不能生成候选”断言。
+
+### 1.6.5（已完成）
+
+- **4 海克斯首次只识别 3 个**：
+  - 根因：`DEFAULT_REGIONS["augments"]` 旧值 `Region(0.19,0.34,0.62,0.13)` 只覆盖 3 张卡，4 卡时最右长标题被截断（实拍图旧区域 OCR 为 `升级 . 贪欲九`，新区域为完整 `升级 : 贪欲九头蛇`）。
+  - `screen.py` 默认区域改为 `Region(0.12,0.34,0.76,0.13)`；`session.py` 增加 `regions_schema=3` 迁移：仅当 settings 中 augments 仍是旧默认 `(0.19,0.34,0.62,0.13)` 时移除覆盖、恢复新默认，手动校准不动。
+  - `_augment_slots_ok` 支持 3/4 卡列位（4 卡期望 0.21/0.40/0.60/0.79，容差 .075）；新增 `_augment_partial_four(pos)`：4 卡布局只读到 3 张（列位匹配置信）时仍触发 `prepare_augment_frame` 增强重试。
+  - 实拍截图验证（1920×1080）：新区域 4/4 ids 全中、confident True；回归新增 4 卡 OCR 构造测试（1459×140 区域坐标）与 partial_four 测试。
+- **游戏内移除召唤师技能推荐框**：
+  - `gamepanel.py` 删除 `recommend_spells` import、`_spell_info`、顶部“键位与召唤师技能”header/scope_chip/key_lbl/spell_box、`_render_spells`/`_spell_row`、set_state 调用与 anchor_panel 的 spell_box 循环；保留 team_row/select_box/champ_head/套路/海克斯。
+  - 截图验证 `build/_test_gamepanel_no_spells.png`：面板只剩亚索头 + 套路/海克斯页签 + 套路行；`has spell_box=False`。
+  - 回归断言 gamepanel 无 recommend_spells/spell_box/_render_spells/scope_chip/key_lbl；`builds.recommend_spells` 与设置页预览仍保留。
+- **Alt+1/2/3 关闭浮层**：
+  - 根因1：HotkeyManager 同时监听“悬浮窗热键 aug/shop/damage”和硬编码“备战席 Alt+1..5”，Alt+1/2/3 关浮层同时触发换人/“备战席没有这个位置”；新增 `claimed_alt_digits(overlay)` 返回被 Alt+数字悬浮窗热键占用的 vk，备战席循环跳过；`MainWindow._on_hotkey` 与 `GameSession.swap_bench` 仅在 `ChampSelect` 处理备战席换人，其他阶段静默返回。
+  - 根因2：手动关闭后 `hud.on_state`/`_dock_tick` 下一拍又会按 plan 显示；HudManager 新增 `_hidden_aug_sig`（按候选 tuple 抑制，候选变化/离开对局解除）、`_hidden_shop`（商店关闭/离开对局解除）、`_hidden_post`（离开结算阶段解除）；`on_state` 用 `dataclasses.replace(plan,...)` 过滤；`toggle_key` 可见时隐藏并记录抑制 + `_drop_from_active_dock(ov)` 从 `_active_dock` 移除并同步 `_fs_sync`；隐藏时解除抑制再显示；增加“已关闭/已打开 XX 浮层” toast。
+  - 验证脚本模拟 `toggle_key("aug")`：关闭后 vis=False、`_hidden_aug_sig=(1,2,3)`、`_active_dock=[]`；再按同键 vis=True、hidden_sig=None。
+- 回归 49 项通过；版本 1.6.5。
+- 交付：`release/HexVect_Windows_1.6.5/HexVect/`、`release/HexVect_Windows_v1.6.5.zip`（74.2MB，SHA256 `DED20440679E784345DE4129202EAB4E59A09D3BA9FF7BA80C3D3AC287A28C50`）、`release/HexVect_Setup_1.6.5.exe`（55.7MB，SHA256 `D13F315985A7911D9C1C5C1A9F6AC4EB2E5CA2E1B32BFA7DEE9541AF8172214B`）；`HexVect.exe` SHA256 `5F43CDE06ECCD0D3A8BCEF7437427DA161B69A859DF302CADA2661EB28E91EF7`。
+- 说明：`docs/RELEASE_v1.6.5.md`；GitHub 需新建 Release v1.6.5 并上传 Setup 与 zip。
 
 ### 1.6.4（已完成）
 
@@ -588,7 +607,7 @@ E:\HaiDouAssistant
 不解析封包、不改客户端文件、不做反作弊对抗。不要删除用户数据目录
 %APPDATA%\HexVect，也不要直接删除 dist/release/_stale_builds。
 
-当前版本 1.6.4，当前任务是：
+当前版本 1.6.5，当前任务是：
 【在这里写你要它做的事】
 
 工作流程：

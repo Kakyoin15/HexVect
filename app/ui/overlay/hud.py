@@ -1,6 +1,7 @@
 """浮层管理器：根据对局阶段与设置决定显示哪些浮层，并负责预览与截图。"""
 from __future__ import annotations
 
+from dataclasses import replace
 import threading
 import time
 import traceback
@@ -239,6 +240,10 @@ class HudManager(QObject):
         self._shop_block_until = 0.0
         self._shop_manual_until = 0.0
         self._shop_build_key: tuple = ()
+        # 快捷键手动关闭浮层后的抑制状态：防止下一帧 on_state 又把它自动弹出来
+        self._hidden_aug_sig: Optional[tuple] = None
+        self._hidden_shop = False
+        self._hidden_post = False
         self._last_champ_rows: List[Dict[str, Any]] = []
         self._last_champ_rows_ts = 0.0
         # 商店打开后 session 不会为“等待 0.2 秒”再发一次状态，需要自己复查一次。
@@ -483,6 +488,24 @@ class HudManager(QObject):
             and now - self._champ_last_seen < 1.2
         )
         plan = plan_overlays(st, o, shop_ready=shop_ready, champ_grace=champ_grace)
+        # 快捷键手动关闭后，不允许下一次状态刷新把同一浮层立刻重新弹出来：
+        # 海克斯候选组合变化（新一轮/刷新）、商店关闭、离开结算阶段时才解除抑制。
+        cand_sig = tuple(sorted(candidates))
+        if self._hidden_aug_sig is not None and (
+            cand_sig != self._hidden_aug_sig or phase not in ("InProgress", "Reconnect", "", "None")
+        ):
+            self._hidden_aug_sig = None
+        if self._hidden_shop and (not shop_open or phase not in ("InProgress", "Reconnect")):
+            self._hidden_shop = False
+        if self._hidden_post and phase not in ("EndOfGame", "PreEndOfGame", "WaitingForStats"):
+            self._hidden_post = False
+        if self._hidden_aug_sig is not None or self._hidden_shop or self._hidden_post:
+            plan = replace(
+                plan,
+                augments=plan.augments and self._hidden_aug_sig is None,
+                shop=plan.shop and not self._hidden_shop,
+                post=plan.post and not self._hidden_post,
+            )
         # 选人阶段把“英雄选择”合并进局内综合侧栏，只保留一个外侧面板；
         # 关闭局内左侧栏时退回原来的 ChampSelectOverlay。
         combined = bool(plan.champ and plan.game and self.s.overlay.game_panel)
@@ -767,6 +790,18 @@ class HudManager(QObject):
         self._fs_peek = True
         self._fs_sync()
 
+    def _drop_from_active_dock(self, ov: OverlayWindow) -> None:
+        """把刚被快捷键关掉的浮层从停靠列表移除，避免 650ms 的 _dock_tick 又把它拉回来。"""
+        remain = [(n, o) for n, o in self._active_dock if o is not ov]
+        if len(remain) == len(self._active_dock):
+            return
+        try:
+            self._apply_docking(remain)
+            if self._dock_mode == "edge":
+                self._fs_sync()
+        except Exception as exc:  # noqa: BLE001
+            self._overlay_error("hotkey.hide", exc)
+
     def toggle_key(self, key: str) -> None:
         if key == "shop" and self._shop is None:
             # OCR 没命中时 Alt+2 不能什么都不做：按当前对局状态强制建一次，
@@ -782,24 +817,44 @@ class HudManager(QObject):
             if self._shop is None:
                 toast("装备推荐暂时没有数据")
                 return
+            self._hidden_shop = False
             self._shop_manual_until = time.monotonic() + 8.0
             self._fs_open_manual("shop", self.shop)
             self.shop.anchor_right()
             self._show(self.shop)
+            toast("已打开装备浮层")
             return
         ov = {"aug": self._aug, "shop": self._shop, "damage": self._post}.get(key)
         if ov is None:
             return
-        if self._dock_mode == "edge" and key in ("aug", "shop", "damage"):
-            self._fs_open_manual("post" if key == "damage" else key, ov)
+        label = {"aug": "海克斯", "shop": "装备", "damage": "赛后"}.get(key, "")
         if ov.isVisible():
+            # 关闭：记录手动抑制，并同步停靠列表；否则 on_state / _dock_tick 会立刻弹回来
             if key == "shop":
                 self._shop_manual_until = 0.0
+                self._hidden_shop = True
+            elif key == "aug":
+                self._hidden_aug_sig = tuple(sorted((self._last_st or {}).get("candidates") or []))
+            elif key == "damage":
+                self._hidden_post = True
             self._hide(ov)
-        else:
-            if key == "shop":
-                self._shop_manual_until = time.monotonic() + 8.0
-            self._show(ov)
+            self._drop_from_active_dock(ov)
+            if label:
+                toast(f"已关闭{label}浮层")
+            return
+        # 隐藏 → 显示：先解除手动抑制，再显示；全屏边缘模式同步展开
+        if key == "shop":
+            self._hidden_shop = False
+            self._shop_manual_until = time.monotonic() + 8.0
+        elif key == "aug":
+            self._hidden_aug_sig = None
+        elif key == "damage":
+            self._hidden_post = False
+        if self._dock_mode == "edge":
+            self._fs_open_manual("post" if key == "damage" else key, ov)
+        self._show(ov)
+        if label:
+            toast(f"已打开{label}浮层")
 
     def toggle_visible(self) -> None:
         self._enabled = not self._enabled

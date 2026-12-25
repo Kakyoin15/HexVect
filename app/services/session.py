@@ -186,6 +186,24 @@ class GameSession(QObject):
                 self.s.save()
             except Exception:  # noqa: BLE001
                 pass
+        # 1.6.5：4 个海克斯选项时，旧默认区域 0.19~0.81 会把第 4 张长标题截断。
+        # 仅当用户仍是旧默认坐标时迁移到新默认 0.12~0.88；手动校准过的区域不动。
+        if int(getattr(self.s, "regions_schema", 0) or 0) < 3:
+            cur_aug = self.s.regions.get("augments") or {}
+            try:
+                vals = (
+                    float(cur_aug.get("x", -1)), float(cur_aug.get("y", -1)),
+                    float(cur_aug.get("w", -1)), float(cur_aug.get("h", -1)),
+                )
+            except Exception:  # noqa: BLE001
+                vals = None
+            if vals and all(abs(a - b) < 0.02 for a, b in zip(vals, (0.19, 0.34, 0.62, 0.13))):
+                self.s.regions.pop("augments", None)
+            self.s.regions_schema = 3
+            try:
+                self.s.save()
+            except Exception:  # noqa: BLE001
+                pass
         self._gates: Dict[str, "FrameGate"] = {}
         self._last_ocr: Dict[str, float] = {}
         for k, v in (self.s.regions or {}).items():
@@ -1365,15 +1383,30 @@ class GameSession(QObject):
 
     @staticmethod
     def _augment_slots_ok(pos: Dict[int, Tuple[float, float]]) -> bool:
-        """三张卡是否落在国服标准列位（0.29 / 0.50 / 0.71）附近。
+        """3 或 4 张海克斯卡是否落在国服标准列位附近。
 
-        商店开着时用它判断“这一帧像不像真的三选一”，像的话可以单帧发布；
+        3 张：中心约 0.29 / 0.50 / 0.71；
+        4 张：中心约 0.21 / 0.40 / 0.60 / 0.79（实测截图中 4 卡等距排布）。
+        商店开着时用它判断“这一帧像不像真的海克斯选择”，像的话可以单帧发布；
         不像则必须连续两帧一致，避免商店格子被误认后立刻关掉商店浮层。
         """
+        if len(pos) not in (3, 4):
+            return False
+        xs = sorted(x for x, _ in pos.values())
+        expected = (0.29, 0.50, 0.71) if len(xs) == 3 else (0.21, 0.40, 0.60, 0.79)
+        return all(abs(x - e) <= 0.075 for x, e in zip(xs, expected))
+
+    @staticmethod
+    def _augment_partial_four(pos: Dict[int, Tuple[float, float]]) -> bool:
+        """识别到 3 张但列位属于 4 卡布局（缺了首/尾或中间一张）时返回 True。"""
         if len(pos) != 3:
             return False
         xs = sorted(x for x, _ in pos.values())
-        return all(abs(x - e) <= 0.075 for x, e in zip(xs, (0.29, 0.50, 0.71)))
+        expected = (0.21, 0.40, 0.60, 0.79)
+        for start in (0, 1):
+            if all(abs(x - expected[start + i]) <= 0.075 for i, x in enumerate(xs)):
+                return True
+        return False
 
     def _augment_candidates(self, res: OcrResult) -> List[int]:
         out, pos, confident = GameSession._augment_read(self, res)
@@ -1511,7 +1544,10 @@ class GameSession(QObject):
         shop_bypass = bool(self.st.shop_open and not self.st.candidates)
         raw_frame = getattr(self, "_augment_raw_frame", None)
         raw_age = time.time() - getattr(self, "_augment_raw_ts", 0.0)
-        if len(found) < 3 and raw_frame is not None and res.img_w and not shop_bypass and raw_age <= 0.35:
+        if (
+            len(found) < 3 or (len(found) == 3 and GameSession._augment_partial_four(pos))
+        ) and raw_frame is not None and res.img_w and not shop_bypass and raw_age <= 0.35:
+            # 4 张卡布局时若首帧漏了第 4 张（只剩标准 4 卡列位中的 3 个），也用增强图兜底重试
             res2 = self.ocr.recognize(prepare_augment_frame(raw_frame))
             res2.tag = res.tag
             found2, pos2, confident2 = self._augment_read(res2)
@@ -1530,8 +1566,8 @@ class GameSession(QObject):
         self._augment_confident = confident
 
         # 商店开着时，商店大图可能盖住卡面。旧逻辑直接不扫海克斯，卡出现也永远识别不到
-        # （整轮漏卡）。现在允许扫，但只认“3 张卡名都逐字命中”的强结果：
-        # 装备名/描述文字凑不出三列等距、每列都精确匹配的高置信行。
+        # （整轮漏卡）。现在允许扫，但只认“3~4 张卡名都逐字命中”的强结果：
+        # 装备名/描述文字凑不出多列等距、每列都精确匹配的高置信行。
         if shop_bypass and not (confident and len(found) >= 3):
             return
 
@@ -1672,17 +1708,13 @@ class GameSession(QObject):
         self._emit(force=True)
 
     def swap_bench(self, index: int) -> None:
-        """Alt+1..5 快速换英雄：只对备战席已有英雄发一次 bench/swap。"""
+        """Alt+1..5 快速换英雄：只对备战席已有英雄发一次 bench/swap（仅选人阶段）。"""
+        if getattr(self.st, "phase", "") != "ChampSelect":
+            return
         ids = [c for c in (self.st.bench or []) if c]
         if not ids or not (0 <= index < len(ids)):
-            from ..ui.widgets import toast
-
-            toast("备战席没有这个位置")
             return
         if self.client is None:
-            from ..ui.widgets import toast
-
-            toast("未连接客户端")
             return
         ok, _ = self.client.bench_swap(ids[index])
         from ..ui.widgets import toast

@@ -907,10 +907,12 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------ 显示器
     def _on_hotkey(self, key: str) -> None:
         if key.startswith("bench"):
-            try:
-                self.session.swap_bench(int(key[-1]))
-            except Exception:  # noqa: BLE001
-                pass
+            # 备战席换人只在选人阶段有意义；对局内按 Alt+4/5 不再弹“备战席没有这个位置”。
+            if getattr(self.session.st, "phase", "") == "ChampSelect":
+                try:
+                    self.session.swap_bench(int(key[-1]))
+                except Exception:  # noqa: BLE001
+                    pass
             return
         if getattr(self, "hud", None) is not None:
             self.hud.toggle_key(key)
@@ -1122,10 +1124,12 @@ class MainWindow(QMainWindow):
 
     def _on_hotkey(self, key: str) -> None:
         if key.startswith("bench"):
-            try:
-                self.session.swap_bench(int(key[-1]))
-            except Exception:  # noqa: BLE001
-                pass
+            # 备战席换人只在选人阶段有意义；对局内按 Alt+4/5 不再弹“备战席没有这个位置”。
+            if getattr(self.session.st, "phase", "") == "ChampSelect":
+                try:
+                    self.session.swap_bench(int(key[-1]))
+                except Exception:  # noqa: BLE001
+                    pass
             return
         if getattr(self, "hud", None) is not None:
             self.hud.toggle_key(key)
